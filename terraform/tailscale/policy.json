@@ -1,0 +1,36 @@
+{
+  "grants": [
+    {
+      "src": ["autogroup:member"],
+      "dst": ["tag:server"],
+      "ip": ["tcp:22", "tcp:6443", "icmp:*"]
+    },
+    {
+      "src": ["autogroup:member"],
+      "dst": ["autogroup:self"],
+      "ip": ["*"]
+    }
+  ],
+  "ssh": [
+    {
+      "action": "check",
+      "src": ["autogroup:member"],
+      "dst": ["autogroup:self"],
+      "users": ["autogroup:nonroot", "root"]
+    }
+  ],
+  "tagOwners": {
+    "tag:server": ["autogroup:admin"]
+  },
+  "tests": [
+    {
+      "src": "June21621@github",
+      "accept": ["tag:server:22", "tag:server:6443"],
+      "deny": ["tag:server:10250", "tag:server:80", "tag:server:443"]
+    },
+    {
+      "src": "tag:server",
+      "deny": ["June21621@github:22"]
+    }
+  ]
+}

@@ -6,7 +6,7 @@ SHELL := /usr/bin/env bash
 export ANSIBLE_CONFIG := $(CURDIR)/ansible/ansible.cfg
 
 .PHONY: help workstation hooks lint deps agent host host-check kubeconfig verify-k3s etcd-restore \
-	argocd-bootstrap verify-argocd argocd-ui github-plan github-apply grafana-ui prometheus-ui alertmanager-ui alert-test
+	argocd-bootstrap verify-argocd argocd-ui github-plan github-apply tailscale-plan tailscale-apply grafana-ui prometheus-ui alertmanager-ui alert-test
 
 ANSIBLE := cd ansible && ansible-playbook
 TF_ARGOCD := terraform -chdir=terraform/argocd-bootstrap
@@ -53,10 +53,16 @@ argocd-bootstrap: ## ArgoCD 첫 설치 (Terraform, 재구축 때만. SSO 로그�
 	$(TF_ARGOCD) apply
 
 github-plan: ## GitHub repo 설정·main 보호 규칙 변경 미리보기 (Terraform, 토큰 입력)
-	bash scripts/tf-github.sh plan
+	bash scripts/tf-run.sh github plan
 
 github-apply: ## GitHub repo 설정·main 보호 규칙 적용 (Terraform, 토큰 입력)
-	bash scripts/tf-github.sh apply
+	bash scripts/tf-run.sh github apply
+
+tailscale-plan: ## Tailscale ACL 변경 미리보기 (Terraform, OAuth 클라이언트 입력)
+	bash scripts/tf-run.sh tailscale plan
+
+tailscale-apply: ## Tailscale ACL 적용 (적용 전 Tailscale이 tests를 돌려 실패하면 거부)
+	bash scripts/tf-run.sh tailscale apply
 
 verify-argocd: ## ArgoCD 확인: 모든 Application이 Synced·Healthy (STATIC=1이면 repo 파일만 검사)
 	bash scripts/verify-argocd.sh $(if $(STATIC),--static)
