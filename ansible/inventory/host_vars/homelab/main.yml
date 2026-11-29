@@ -7,7 +7,8 @@ lan_nic: enp3s0
 lan_subnet: 192.168.35.0/24
 
 # --- tailscale ---
-tailscale_version: "1.102.4"
+# 2026-11-11 릴리스. 버전은 이 줄을 바꾸는 PR로만 올린다(Tailscale 자체 자동 업데이트는 역할이 끈다, 2026-11-29)
+tailscale_version: "1.104.6"
 # pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg (2026-10-08 확인)
 tailscale_keyring_sha256: 3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39
 tailscale_hostname: kjt-home-server
