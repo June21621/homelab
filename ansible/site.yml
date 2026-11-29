@@ -8,3 +8,6 @@
     - tailscale
     - unattended_upgrades
     - k3s
+    # 7단계: SSM 하이브리드 + CloudWatch Agent. 미등록이면 make aws-register가 활성화 코드를 넘겨 등록한다
+    - role: aws_observability
+      tags: [aws_observability]

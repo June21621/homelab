@@ -1,0 +1,10 @@
+# SSM Agent가 자격 증명을 갱신하면(약 1시간마다) 바로 복사한다
+[Unit]
+Description=Watch SSM hybrid credentials (homelab)
+
+[Path]
+PathChanged=/root/.aws/credentials
+Unit=homelab-cwagent-creds.service
+
+[Install]
+WantedBy=multi-user.target

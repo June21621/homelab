@@ -36,3 +36,12 @@ k3s_etcd_s3_region: ap-northeast-2
 k3s_etcd_s3_folder: etcd
 k3s_etcd_s3_retention: 28
 # k3s_token, k3s_etcd_s3_access_key, k3s_etcd_s3_secret_key → secrets.sops.yaml
+
+# --- aws_observability (7단계: SSM 하이브리드 + CloudWatch Agent) ---
+aws_region: ap-northeast-2
+# GitHub 릴리스 2026-11-02. URL은 amazon-ssm-<리전> 버킷의 버전 경로. 체크섬은 2026-11-29 내려받아 확인
+ssm_agent_version: "3.3.5708.0"
+ssm_agent_sha256: 800d067097de6e5276e1bf6c98fc5f9e8263891fccb6b9eb92ff77005358ae16
+# Docker Hub 태그 2026-11-02 (S3 경로에는 빌드 번호 b2005까지 붙는다). .sig를 AWS 공개 키로 검증한 파일의 체크섬
+cwagent_version: "1.300074.1b2005"
+cwagent_sha256: 3477032345ce3b325ed21269505f992813ee0508aafc516feb2eaf00f58270de

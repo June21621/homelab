@@ -154,6 +154,8 @@ static_checks() {
   check "bump-tag.sh: newTag·digest 두 줄만 바꾸고 잘못된 입력은 거부" bash scripts/test-bump-tag.sh
   check "tf-run.sh: 모듈 폴더에서 실행, 추가 인자 전달, 잘못된 입력은 거부" bash scripts/test-tf-run.sh
   check "AWS 권한 세트·경계: 명령 통로 없음, 역할은 경계 필수, PassRole은 SSM만" uv run --quiet --script scripts/test_aws_policy.py
+  check "CloudWatch Agent 설정: 지표 7개, 차원 host=homelab, cwagent로 실행, 로그 없음" uv run --quiet --script scripts/test_cwagent_config.py
+  check "SSM 자격 증명 복사: 세 키만, 0640, 불완전하면 기존 유지" bash scripts/test-cwagent-creds.sh
 }
 
 APPS=""
