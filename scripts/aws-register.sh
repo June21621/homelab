@@ -33,8 +33,14 @@ if [[ -n "${online}" ]]; then
 fi
 
 old="$(instances)"
-echo "Online 등록이 없음 (옛 등록: ${old:-없음}). 활성화를 새로 만듭니다 — Terraform이 확인을 묻습니다"
-bash scripts/tf-run.sh aws-observability apply -replace=time_offset.activation_expiry
+echo "Online 등록이 없음 (옛 등록: ${old:-없음}). 활성화를 새로 만듭니다"
+# AWS provider가 -replace plan에 옛 활성화 코드를 평문으로 보여 주므로, plan·apply 출력을 가리고
+# Terraform 대신 이 스크립트가 확인을 묻는다 (apply는 -auto-approve)
+replace=(-replace=time_offset.activation_expiry)
+bash scripts/tf-run.sh aws-observability plan "${replace[@]}" | bash scripts/mask-secrets.sh
+read -rp "위 변경(활성화 교체)을 적용할까요? yes 입력: " answer
+[[ "${answer}" == "yes" ]] || { echo "취소함"; exit 1; }
+bash scripts/tf-run.sh aws-observability apply -auto-approve "${replace[@]}" | bash scripts/mask-secrets.sh
 
 SSM_ACTIVATION_ID="$("${TF[@]}" output -raw activation_id)"
 SSM_ACTIVATION_CODE="$("${TF[@]}" output -raw activation_code)"
