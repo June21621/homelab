@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["pytest==8.4.2"]
+# dependencies = ["pytest==8.4.2", "pyyaml==6.0.3"]
 # ///
 """CloudWatch Agent 설정 검사 (7단계 설계 §3.3). 설정 파일만으로 보낼 지표 조합과 차원을 고정한다.
 
@@ -16,8 +16,10 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
-CONFIG = Path(__file__).resolve().parent.parent / "ansible/roles/aws_observability/files/amazon-cloudwatch-agent.json"
+ROLE = Path(__file__).resolve().parent.parent / "ansible/roles/aws_observability"
+CONFIG = ROLE / "files/amazon-cloudwatch-agent.json"
 HOST = {"host": "homelab"}
 # 설계 §3.3 목록에서 load1은 뺐다(에이전트에 부하 평균 수집 항목이 없음, 원장 Ruling)
 EXPECTED = {
@@ -83,6 +85,22 @@ def test_runs_as_cwagent(cfg):
 
 def test_no_logs_section(cfg):
     assert "logs" not in cfg
+
+
+def test_region_file_next_to_credentials():
+    """온프레미스 모드는 리전을 shared_credential_file과 **같은 폴더의 config**에서 읽는다
+    (에이전트 소스 translator/util/sdkutil.go). 다른 곳(/root/.aws/config)에 두면 fetch-config가
+    "credentials and region" 오류로 실패한다 (2026-11-29 첫 등록에서 실제로 실패)"""
+    toml = (ROLE / "files/common-config.toml").read_text(encoding="utf-8")
+    cred_file = next(line.split("=", 1)[1].strip().strip('"') for line in toml.splitlines()
+                     if line.strip().startswith("shared_credential_file"))
+    want = str(Path(cred_file).parent / "config")
+    tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text(encoding="utf-8"))
+    writers = [t for t in tasks for mod in ("ansible.builtin.copy", "ansible.builtin.blockinfile")
+               if mod in t and (t[mod].get("dest") or t[mod].get("path")) == want]
+    assert writers, f"{want}을 만드는 태스크가 없음"
+    body = next(t[m].get("content") or t[m].get("block") for t in writers for m in t if m.startswith("ansible.builtin."))
+    assert "[profile AmazonCloudWatchAgent]" in body and "region = {{ aws_region }}" in body
 
 
 if __name__ == "__main__":

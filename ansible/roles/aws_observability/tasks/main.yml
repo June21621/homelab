@@ -135,23 +135,25 @@
     - homelab-cwagent-creds.timer
   when: not ansible_check_mode
 
-- name: AWS 설정 폴더 (root)
-  ansible.builtin.file:
-    path: /root/.aws
-    state: directory
-    mode: "0700"
-
-# 온프레미스 모드는 리전을 AWS 설정 파일의 AmazonCloudWatchAgent 프로필에서 읽는다 (CloudWatch 문서)
-- name: CloudWatch Agent 리전 (root의 AWS 설정)
-  ansible.builtin.blockinfile:
-    path: /root/.aws/config
-    create: true
-    mode: "0600"
-    marker: "# {mark} homelab aws_observability"
-    block: |
+# 온프레미스 모드는 리전을 shared_credential_file과 **같은 폴더의 config**에서 읽는다
+# (에이전트 소스 translator/util/sdkutil.go). 2026-11-29 첫 등록 때 /root/.aws/config에 두었다가 fetch-config가 실패함
+- name: CloudWatch Agent 리전 (자격 증명 복사본 옆 config)
+  ansible.builtin.copy:
+    dest: /var/lib/homelab-cwagent/config
+    content: |
       [profile AmazonCloudWatchAgent]
       region = {{ aws_region }}
+    owner: root
+    group: cwagent
+    mode: "0640"
   notify: CloudWatch Agent 설정 적용
+
+# 위 이유로 쓰이지 않는 옛 블록을 지운다 (SSM Agent의 /root/.aws/config는 그대로)
+- name: 옛 리전 블록 제거 (/root/.aws/config)
+  ansible.builtin.blockinfile:
+    path: /root/.aws/config
+    marker: "# {mark} homelab aws_observability"
+    state: absent
 
 - name: CloudWatch Agent 공통 설정 (자격 증명 파일 경로)
   ansible.builtin.copy:
