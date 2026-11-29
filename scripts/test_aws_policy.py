@@ -18,6 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 PERMISSION_SET = ROOT / "docs/aws/homelab-terraform-policy.json"
 BOUNDARY_ARN = "arn:aws:iam::*:policy/homelab-boundary"
+# iam:PermissionsBoundary는 ARN 타입 조건 키라 ArnLike로 비교한다 (IAM Access Analyzer 경고, 2026-11-29)
 
 
 def allows(policy):
@@ -55,14 +56,14 @@ def test_create_role_requires_boundary(perm):
     assert stmts, "iam:CreateRole 문장 없음"
     for s in stmts:
         assert s["Resource"] == "arn:aws:iam::*:role/homelab-*"
-        assert s["Condition"]["StringLike"]["iam:PermissionsBoundary"] == BOUNDARY_ARN
+        assert s["Condition"]["ArnLike"]["iam:PermissionsBoundary"] == BOUNDARY_ARN
 
 
 def test_role_policy_write_requires_boundary(perm):
     """경계 없는 homelab-* 역할에 인라인 정책을 붙여 경계를 피하는 길을 막는다"""
     for acts, s in allows(perm):
         if {"iam:PutRolePolicy", "iam:AttachRolePolicy"} & set(acts):
-            assert s["Condition"]["StringLike"]["iam:PermissionsBoundary"] == BOUNDARY_ARN
+            assert s["Condition"]["ArnLike"]["iam:PermissionsBoundary"] == BOUNDARY_ARN
 
 
 def test_cannot_remove_or_change_boundary(perm):

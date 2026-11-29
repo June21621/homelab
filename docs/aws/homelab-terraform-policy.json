@@ -6,14 +6,14 @@
       "Effect": "Allow",
       "Action": ["iam:CreateRole"],
       "Resource": "arn:aws:iam::*:role/homelab-*",
-      "Condition": {"StringLike": {"iam:PermissionsBoundary": "arn:aws:iam::*:policy/homelab-boundary"}}
+      "Condition": {"ArnLike": {"iam:PermissionsBoundary": "arn:aws:iam::*:policy/homelab-boundary"}}
     },
     {
       "Sid": "RoleInlinePolicyOnlyWithBoundary",
       "Effect": "Allow",
       "Action": ["iam:PutRolePolicy", "iam:DeleteRolePolicy"],
       "Resource": "arn:aws:iam::*:role/homelab-*",
-      "Condition": {"StringLike": {"iam:PermissionsBoundary": "arn:aws:iam::*:policy/homelab-boundary"}}
+      "Condition": {"ArnLike": {"iam:PermissionsBoundary": "arn:aws:iam::*:policy/homelab-boundary"}}
     },
     {
       "Sid": "RoleReadAndLifecycle",
