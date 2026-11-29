@@ -5,6 +5,7 @@
 # 실행 위치: AWS CloudShell (서울 리전, Identity Center AdministratorAccess로 로그인한 콘솔)
 #   bash aws-bootstrap.sh check   # 현재 상태만 출력 (아무것도 바꾸지 않음)
 #   bash aws-bootstrap.sh apply   # 없는 것은 만들고 설정은 아래 값으로 맞춤 (여러 번 실행해도 안전)
+#   bash aws-bootstrap.sh print-boundary  # 권한 경계 정책 JSON만 출력 (AWS 호출 없음, 테스트용)
 #
 # 하지 않는 것 (콘솔에서 직접, docs/runbook.md 참고):
 #   - 액세스 키 생성: 비밀값이 터미널 기록에 남지 않게 콘솔에서 만들어 바로 Bitwarden에 저장
@@ -16,6 +17,7 @@ PREFIX="june21621-homelab"
 TFSTATE_BUCKET="${PREFIX}-tfstate"
 BACKUP_BUCKET="${PREFIX}-k3s-backup"
 BACKUP_USER="homelab-k3s-backup"
+BOUNDARY_POLICY="homelab-boundary"
 
 export AWS_REGION="${REGION}" AWS_PAGER=""
 
@@ -91,10 +93,59 @@ bucket_rw_policy() {
 JSON
 }
 
+# 7단계: 권한 경계. Terraform(권한 세트 homelab-terraform)이 만드는 homelab-* 역할이 가질 수 있는 **최대** 권한이다.
+# 권한 세트는 이 경계를 붙여야만 역할을 만들 수 있고, 경계 자체는 고칠 수 없다 → 이 스크립트(사람, CloudShell)로만 바꾼다.
+# 들어 있지 않은 것: ec2messages·ssmmessages(Run Command·세션 통로), Parameter Store, IAM 전부.
+# 그래서 역할 정책을 AWS 관리형(AmazonSSMManagedInstanceCore)으로 바꿔도 명령 통로는 경계에서 막힌다.
+# 백업 버킷 권한은 7-4 실험(장기 키를 SSM 자격 증명으로 대체)을 위해 미리 넣어 둔다. 역할에 실제로 붙는 건 그 실험 PR부터.
+boundary_policy() {
+  cat <<JSON
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SsmAgentStatus",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:UpdateInstanceInformation",
+        "ssm:ListAssociations",
+        "ssm:ListInstanceAssociations",
+        "ssm:DescribeAssociation",
+        "ssm:UpdateInstanceAssociationStatus",
+        "ssm:PutInventory",
+        "ssm:PutComplianceItems"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "MetricsAgentNamespaceOnly",
+      "Effect": "Allow",
+      "Action": "cloudwatch:PutMetricData",
+      "Resource": "*",
+      "Condition": {"StringEquals": {"cloudwatch:namespace": "CWAgent"}}
+    },
+    {
+      "Sid": "BackupBucketList",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+      "Resource": "arn:aws:s3:::${BACKUP_BUCKET}"
+    },
+    {
+      "Sid": "BackupBucketObjects",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::${BACKUP_BUCKET}/*"
+    }
+  ]
+}
+JSON
+}
+
 # --- 상태 확인 --------------------------------------------------------------
 
 bucket_exists() { aws s3api head-bucket --bucket "$1" >/dev/null 2>&1; }
 user_exists() { aws iam get-user --user-name "$1" >/dev/null 2>&1; }
+boundary_arn() { echo "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):policy/${BOUNDARY_POLICY}"; }
 
 show_bucket() {
   local bucket="$1"
@@ -128,6 +179,12 @@ check() {
     printf '    콘솔 로그인: %s\n' "$(aws iam get-login-profile --user-name "${BACKUP_USER}" >/dev/null 2>&1 && echo '있음(!)' || echo '없음')"
   else
     echo "  ${BACKUP_USER}: 없음 (apply 시 생성)"
+  fi
+  log "권한 경계"
+  if aws iam get-policy --policy-arn "$(boundary_arn)" >/dev/null 2>&1; then
+    echo "  ${BOUNDARY_POLICY}: 있음"
+  else
+    echo "  ${BOUNDARY_POLICY}: 없음 (apply 시 생성)"
   fi
 }
 
@@ -173,6 +230,36 @@ ensure_backup_user() {
   echo "  인라인 정책 ${BACKUP_BUCKET}-rw 적용 (이 버킷만 읽기·쓰기·삭제)"
 }
 
+# 경계 정책: 없으면 만들고, 내용이 다르면 새 버전을 기본으로 (버전은 5개까지라 가장 오래된 비기본 버전을 지운다)
+ensure_boundary() {
+  local arn current old
+  arn="$(boundary_arn)"
+  log "권한 경계 ${BOUNDARY_POLICY}"
+  if ! aws iam get-policy --policy-arn "${arn}" >/dev/null 2>&1; then
+    aws iam create-policy --policy-name "${BOUNDARY_POLICY}" \
+      --description "homelab-* 역할의 최대 권한 (7단계, scripts/aws-bootstrap.sh)" \
+      --policy-document "$(boundary_policy)" --tags Key=project,Value=homelab >/dev/null
+    echo "  생성함"
+    return
+  fi
+  current="$(aws iam get-policy-version --policy-arn "${arn}" \
+    --version-id "$(aws iam get-policy --policy-arn "${arn}" --query Policy.DefaultVersionId --output text)" \
+    --query PolicyVersion.Document --output json)"
+  if [[ "$(jq -S . <<<"${current}")" == "$(boundary_policy | jq -S .)" ]]; then
+    echo "  이미 같은 내용"
+    return
+  fi
+  # 백틱은 셸이 아니라 JMESPath(--query)의 리터럴 표기다
+  # shellcheck disable=SC2016
+  old="$(aws iam list-policy-versions --policy-arn "${arn}" \
+    --query 'Versions[?IsDefaultVersion==`false`] | sort_by(@, &CreateDate)[0].VersionId' --output text)"
+  if [[ "$(aws iam list-policy-versions --policy-arn "${arn}" --query 'length(Versions)' --output text)" -ge 5 ]]; then
+    aws iam delete-policy-version --policy-arn "${arn}" --version-id "${old}"
+  fi
+  aws iam create-policy-version --policy-arn "${arn}" --policy-document "$(boundary_policy)" --set-as-default >/dev/null
+  echo "  새 버전으로 갱신함"
+}
+
 apply() {
   local identity
   identity="$(aws sts get-caller-identity --query Arn --output text)"
@@ -184,16 +271,20 @@ apply() {
   ensure_bucket "${TFSTATE_BUCKET}" 90
   ensure_bucket "${BACKUP_BUCKET}" 30
   ensure_backup_user
+  ensure_boundary
 
   log "다음 단계 (콘솔에서 직접)"
   echo "  1) IAM → 사용자 → ${BACKUP_USER} → 보안 자격 증명 → 액세스 키 만들기 → 바로 Bitwarden에 저장"
   echo "  2) IAM Identity Center → 권한 세트 → 사용자 지정 권한 세트 'homelab-tfstate' → 인라인 정책에 아래 JSON"
   echo
   bucket_rw_policy "${TFSTATE_BUCKET}"
+  echo
+  echo "  3) (7단계) 권한 세트 'homelab-terraform' → 세션 1시간 → 인라인 정책에 repo의 docs/aws/homelab-terraform-policy.json"
 }
 
 case "${1:-}" in
   check) check ;;
   apply) apply ;;
-  *) echo "사용법: bash $0 check|apply" >&2; exit 2 ;;
+  print-boundary) boundary_policy ;;
+  *) echo "사용법: bash $0 check|apply|print-boundary" >&2; exit 2 ;;
 esac
