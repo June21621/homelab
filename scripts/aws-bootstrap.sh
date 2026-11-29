@@ -273,13 +273,19 @@ apply() {
   ensure_backup_user
   ensure_boundary
 
-  log "다음 단계 (콘솔에서 직접)"
-  echo "  1) IAM → 사용자 → ${BACKUP_USER} → 보안 자격 증명 → 액세스 키 만들기 → 바로 Bitwarden에 저장"
-  echo "  2) IAM Identity Center → 권한 세트 → 사용자 지정 권한 세트 'homelab-tfstate' → 인라인 정책에 아래 JSON"
+  log "다음 단계 (콘솔에서 직접, 이미 한 것은 건너뛴다)"
+  # 키가 이미 있으면 안내하지 않는다: 또 만들면 장기 키가 2개가 된다 (2026-11-29 재실행 때 헷갈림)
+  if [[ "$(aws iam list-access-keys --user-name "${BACKUP_USER}" --query 'length(AccessKeyMetadata)' --output text)" -eq 0 ]]; then
+    echo "  - IAM → 사용자 → ${BACKUP_USER} → 보안 자격 증명 → 액세스 키 만들기 → 바로 Bitwarden에 저장"
+  else
+    echo "  - 액세스 키: ${BACKUP_USER}에 이미 있음 → 만들지 않는다"
+  fi
+  echo "  - (처음 한 번) IAM Identity Center → 권한 세트 'homelab-tfstate'(세션 1시간) → 인라인 정책에 아래 JSON"
   echo
   bucket_rw_policy "${TFSTATE_BUCKET}"
   echo
-  echo "  3) (7단계) 권한 세트 'homelab-terraform' → 세션 1시간 → 인라인 정책에 repo의 docs/aws/homelab-terraform-policy.json"
+  echo "  - (처음 한 번, 7단계) 권한 세트 'homelab-terraform'(세션 1시간, 설명은 영문만) → 인라인 정책에"
+  echo "    repo의 docs/aws/homelab-terraform-policy.json → AWS 계정에 사용자 할당"
 }
 
 case "${1:-}" in
