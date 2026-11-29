@@ -1,0 +1,11 @@
+# .path가 변경을 놓쳐도(부팅 직후, 감시 전 갱신) 15분 안에 따라잡는 안전망
+[Unit]
+Description=Periodic copy of SSM hybrid credentials (homelab)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+Unit=homelab-cwagent-creds.service
+
+[Install]
+WantedBy=timers.target

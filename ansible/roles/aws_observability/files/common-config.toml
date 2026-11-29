@@ -1,0 +1,5 @@
+# CloudWatch Agent 공통 설정 (온프레미스). 자격 증명은 SSM 하이브리드 임시 자격 증명의 복사본
+# (homelab-cwagent-creds가 갱신, 0640 root:cwagent). 장기 키를 두지 않는다 — 7단계 설계 §3.2
+[credentials]
+  shared_credential_profile = "AmazonCloudWatchAgent"
+  shared_credential_file = "/var/lib/homelab-cwagent/credentials"

@@ -1,0 +1,12 @@
+- name: Systemd 다시 읽기
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# JSON 설정을 에이전트 내부 형식(TOML)으로 바꾸고 재시작한다(-s). 온프레미스 모드
+- name: CloudWatch Agent 설정 적용
+  ansible.builtin.command: >-
+    /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl
+    -a fetch-config -m onPremise
+    -c file:/opt/aws/amazon-cloudwatch-agent/etc/homelab-cloudwatch-agent.json -s
+  changed_when: true
+  when: not ansible_check_mode

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# SSM Agent가 갱신하는 임시 자격 증명(root 전용 파일의 [default])에서 세 줄만 꺼내
+# CloudWatch Agent(cwagent 사용자)가 읽는 파일의 [AmazonCloudWatchAgent] 프로필로 옮긴다. 7단계 설계 §3.2 보안 4
+#   사용: homelab-cwagent-creds <원본> <대상>
+#   출력: 대상이 바뀌었으면 "changed" (systemd 서비스가 이때만 에이전트를 재시작)
+# root 파일 전체를 열어 주지 않는다: 다른 프로필·설정은 옮기지 않고, 대상은 0640(root:cwagent)
+set -euo pipefail
+
+src="${1:?원본 경로}" dst="${2:?대상 경로}"
+[[ -r "${src}" ]] || { echo "원본 없음: ${src}" >&2; exit 1; }
+
+# [default] 구역의 세 키만. 공백 정렬(키 = 값)은 하나로 맞춘다
+extract() {
+  awk -F'=' '
+    /^\[/ { in_default = ($0 ~ /^\[default\][[:space:]]*$/); next }
+    in_default {
+      key = $1; gsub(/[[:space:]]/, "", key)
+      val = substr($0, index($0, "=") + 1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+      if (key ~ /^aws_(access_key_id|secret_access_key|session_token)$/ && val != "") print key " = " val
+    }' "${src}" | sort -t' ' -k1,1 -s
+}
+
+body="$(extract)"
+# 세 줄이 다 있어야 쓴다 (SSM Agent가 쓰는 도중이거나 등록 전이면 기존 파일을 지키고 실패)
+[[ "$(grep -c . <<<"${body}")" -eq 3 ]] || { echo "원본의 [default]에 키 세 개가 없음" >&2; exit 1; }
+new="$(printf '[AmazonCloudWatchAgent]\n%s\n' "${body}")"
+
+if [[ -f "${dst}" && "$(cat "${dst}")" == "${new}" ]]; then
+  exit 0
+fi
+
+umask 027
+tmp="$(mktemp "${dst}.XXXXXX")"
+printf '%s\n' "${new}" >"${tmp}"
+chmod 0640 "${tmp}"
+# 운영(root로 실행)에서만 그룹을 바꾼다. 테스트(일반 사용자)는 건너뛴다
+if [[ "$(id -u)" -eq 0 ]]; then
+  chgrp "${CWAGENT_GROUP:-cwagent}" "${tmp}"
+fi
+mv -f "${tmp}" "${dst}"
+echo changed

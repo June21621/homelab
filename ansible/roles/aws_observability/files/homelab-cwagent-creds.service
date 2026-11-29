@@ -1,0 +1,9 @@
+# SSM 임시 자격 증명을 CloudWatch Agent(cwagent)가 읽는 파일로 옮긴다. 바뀌었을 때만 에이전트를 재시작한다
+# (에이전트가 공유 자격 증명 파일을 스스로 다시 읽는지에 기대지 않는다). .path(파일 변경)·.timer(15분 안전망)가 깨운다
+[Unit]
+Description=Copy SSM hybrid credentials for CloudWatch Agent (homelab)
+After=amazon-ssm-agent.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'if [ "$(/usr/local/sbin/homelab-cwagent-creds /root/.aws/credentials /var/lib/homelab-cwagent/credentials)" = changed ]; then systemctl try-restart amazon-cloudwatch-agent.service; fi'

@@ -1,0 +1,47 @@
+{
+  "agent": {
+    "metrics_collection_interval": 60,
+    "run_as_user": "cwagent",
+    "omit_hostname": true
+  },
+  "metrics": {
+    "namespace": "CWAgent",
+    "metrics_collected": {
+      "cpu": {
+        "measurement": ["usage_active"],
+        "totalcpu": true,
+        "percpu": false,
+        "append_dimensions": {"host": "homelab"}
+      },
+      "mem": {
+        "measurement": ["used_percent"],
+        "append_dimensions": {"host": "homelab"}
+      },
+      "swap": {
+        "measurement": ["used_percent"],
+        "append_dimensions": {"host": "homelab"}
+      },
+      "disk": {
+        "measurement": ["used_percent", "inodes_free"],
+        "resources": ["/"],
+        "drop_device": true,
+        "append_dimensions": {"host": "homelab"}
+      },
+      "net": {
+        "measurement": ["bytes_recv", "bytes_sent"],
+        "resources": ["enp3s0"],
+        "append_dimensions": {"host": "homelab"}
+      }
+    },
+    "aggregation_dimensions": [["host"]],
+    "drop_original_metrics": [
+      "cpu_usage_active",
+      "mem_used_percent",
+      "swap_used_percent",
+      "disk_used_percent",
+      "disk_inodes_free",
+      "net_bytes_recv",
+      "net_bytes_sent"
+    ]
+  }
+}
