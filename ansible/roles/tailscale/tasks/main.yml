@@ -44,6 +44,22 @@
     tailscale_current_tags: "{{ (tailscale_status_raw.stdout | from_json).Self.Tags | default([], true) }}"
   when: tailscale_status_raw.rc == 0
 
+# Tailscale 자체 자동 업데이트를 끈다. 켜져 있으면 Tailscale이 스스로 apt로 버전을 올려(2026-11-29 발견: 1.102.4 → 1.104.6)
+# 위의 버전 고정과 어긋나고, 다음 make host가 다운그레이드를 시도한다. 버전은 host_vars의 tailscale_version PR로만 올린다
+- name: Tailscale 자동 업데이트 설정 확인
+  ansible.builtin.command: tailscale debug prefs
+  register: tailscale_prefs_raw
+  check_mode: false
+  changed_when: false
+  failed_when: false
+
+- name: Tailscale 자동 업데이트 끄기 (재시작 없음)
+  ansible.builtin.command: tailscale set --auto-update=false
+  changed_when: true
+  when:
+    - tailscale_prefs_raw.rc == 0
+    - ((tailscale_prefs_raw.stdout | from_json).AutoUpdate.Apply | default(false)) | bool
+
 # --- 처음 등록할 때만 (재구축 시) ---
 - name: 등록용 인증 키 입력 받기
   ansible.builtin.pause:
