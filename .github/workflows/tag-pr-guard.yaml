@@ -113,4 +113,6 @@ jobs:
             echo "== ${dir}"
             terraform -chdir="${dir}" init -backend=false -input=false >/dev/null
             terraform -chdir="${dir}" validate
+            # tests/가 있으면 가짜 provider로 plan 결과를 검사한다 (자격 증명 없이)
+            if [[ -d "${dir}tests" ]]; then terraform -chdir="${dir}" test; fi
           done
