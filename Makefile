@@ -6,7 +6,7 @@ SHELL := /usr/bin/env bash
 export ANSIBLE_CONFIG := $(CURDIR)/ansible/ansible.cfg
 
 .PHONY: help workstation hooks lint deps agent host host-check kubeconfig verify-k3s etcd-restore \
-	argocd-bootstrap verify-argocd argocd-ui github-plan github-apply tailscale-plan tailscale-apply grafana-ui prometheus-ui alertmanager-ui alert-test
+	argocd-bootstrap verify-argocd argocd-ui github-plan github-apply tailscale-plan tailscale-apply aws-plan aws-apply grafana-ui prometheus-ui alertmanager-ui alert-test
 
 ANSIBLE := cd ansible && ansible-playbook
 TF_ARGOCD := terraform -chdir=terraform/argocd-bootstrap
@@ -63,6 +63,12 @@ tailscale-plan: ## Tailscale ACL 변경 미리보기 (Terraform, OAuth 클라이
 
 tailscale-apply: ## Tailscale ACL 적용 (적용 전 Tailscale이 tests를 돌려 실패하면 거부)
 	bash scripts/tf-run.sh tailscale apply
+
+aws-plan: ## AWS 밖의 관측(SSM 활성화·하트비트 알람·SNS·Budgets) 변경 미리보기 (SSO 로그인 2개)
+	bash scripts/tf-run.sh aws-observability plan
+
+aws-apply: ## AWS 밖의 관측 적용 (첫 적용 뒤 SNS 구독 확인 메일의 링크를 눌러야 함)
+	bash scripts/tf-run.sh aws-observability apply
 
 verify-argocd: ## ArgoCD 확인: 모든 Application이 Synced·Healthy (STATIC=1이면 repo 파일만 검사)
 	bash scripts/verify-argocd.sh $(if $(STATIC),--static)

@@ -153,6 +153,7 @@ static_checks() {
   check "portfolio lab: 제한·보안 설정·SHA 태그·Namespace, chaos 켜짐" app_overlay_ok portfolio lab app-lab
   check "bump-tag.sh: newTag·digest 두 줄만 바꾸고 잘못된 입력은 거부" bash scripts/test-bump-tag.sh
   check "tf-run.sh: 모듈 폴더에서 실행, 추가 인자 전달, 잘못된 입력은 거부" bash scripts/test-tf-run.sh
+  check "AWS 권한 세트·경계: 명령 통로 없음, 역할은 경계 필수, PassRole은 SSM만" uv run --quiet --script scripts/test_aws_policy.py
 }
 
 APPS=""
