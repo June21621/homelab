@@ -32,16 +32,6 @@
         "resources": ["enp3s0"],
         "append_dimensions": {"host": "homelab"}
       }
-    },
-    "aggregation_dimensions": [["host"]],
-    "drop_original_metrics": [
-      "cpu_usage_active",
-      "mem_used_percent",
-      "swap_used_percent",
-      "disk_used_percent",
-      "disk_inodes_free",
-      "net_bytes_recv",
-      "net_bytes_sent"
-    ]
+    }
   }
 }
