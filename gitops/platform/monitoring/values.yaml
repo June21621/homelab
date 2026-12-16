@@ -30,6 +30,13 @@ defaultRules:
     kubeApiserverHistogram: false
     kubeApiserverSlos: false
     kubeApiserverAvailability: false   # 30일 가용성. 보존이 7일이라 성립하지 않음
+  # 이름으로 끄는 기본 알림. 15분 창에서 전송 실패 1%만 넘어도 울려, Watchdog 핑(1분 1회) 한 번 실패에
+  # warning과 critical(같은 내용, Alertmanager 1대라 "클러스터"도 같음)이 함께 왔다(2026-12-16).
+  # 대신 rules/alertmanager.yaml의 AlertmanagerDiscordFailing(Discord 대부분 실패가 15분). 핑(webhook) 실패는
+  # healthchecks.io가 15분 끊김을 이메일로 알린다
+  disabled:
+    AlertmanagerFailedToSendAlerts: true
+    AlertmanagerClusterFailedToSendAlerts: true
 
 windowsMonitoring:
   enabled: false

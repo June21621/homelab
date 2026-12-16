@@ -1,0 +1,51 @@
+# AlertmanagerDiscordFailing 테스트 (promtool test rules)
+# alertmanager_notifications_total: 보낸 시도 / alertmanager_notifications_failed_total: 그중 실패(reason 라벨)
+# 1분에 한 번 보낸다고 가정(Watchdog 핑과 같은 빈도). 기본 규칙은 이 중 한 번만 실패해도 울렸다(2026-12-16)
+rule_files: [alertmanager.yaml]
+evaluation_interval: 1m
+tests:
+  - name: Discord 한 번 실패는 조용
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_notifications_total{integration="discord"}'
+        values: '0+1x40'
+      - series: 'alertmanager_notifications_failed_total{integration="discord",reason="other"}'
+        values: '0x10 1x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AlertmanagerDiscordFailing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AlertmanagerDiscordFailing
+        exp_alerts: []
+
+  - name: Discord가 계속 실패하면 15분 뒤 warning
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_notifications_total{integration="discord"}'
+        values: '0+1x40'
+      - series: 'alertmanager_notifications_failed_total{integration="discord",reason="other"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AlertmanagerDiscordFailing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: AlertmanagerDiscordFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, integration: discord, reason: other }
+            exp_annotations:
+              summary: "Discord 알림 전송이 15분 넘게 대부분 실패 (other)"
+              description: 웹훅 URL(Secret)·Discord 장애·네트워크를 확인한다. 이 알림도 Discord로 가므로 복구된 뒤에야 보일 수 있다. 노드 전체가 끊기면 healthchecks.io·CloudWatch가 이메일로 알린다.
+
+  - name: healthchecks 핑(webhook)은 계속 실패해도 조용 — healthchecks.io가 15분 끊김을 이메일로 알린다
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_notifications_total{integration="webhook"}'
+        values: '0+1x40'
+      - series: 'alertmanager_notifications_failed_total{integration="webhook",reason="other"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AlertmanagerDiscordFailing
+        exp_alerts: []

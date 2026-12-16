@@ -121,6 +121,16 @@ def test_cr_sidecar_override_needs_limits():
     assert any("config-reloader" in e for e in errors), errors
 
 
+@pytest.mark.parametrize("alert", ["AlertmanagerFailedToSendAlerts", "AlertmanagerClusterFailedToSendAlerts"])
+def test_noisy_default_alertmanager_alerts_disabled(alert):
+    """기본 규칙은 15분 창에서 실패 1%만 넘어도 울린다 → Watchdog 핑(1분 1회) 한 번 실패에 warning+critical.
+    defaultRules.disabled로 끄고 rules/alertmanager.yaml의 AlertmanagerDiscordFailing으로 대신한다(2026-12-16)"""
+    docs = good_docs() + [{"kind": "PrometheusRule", "metadata": {"name": "monitoring-kube-prometheus-alertmanager.rules"},
+                           "spec": {"groups": [{"name": "alertmanager.rules", "rules": [{"alert": alert, "expr": "1"}]}]}}]
+    errors = cr.check_monitoring(docs)
+    assert any(alert in e for e in errors), errors
+
+
 @pytest.mark.parametrize("name", [
     "monitoring-kube-prometheus-kube-etcd",
     "monitoring-kube-prometheus-kube-scheduler",
