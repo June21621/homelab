@@ -104,7 +104,9 @@ jobs:
         run: bash scripts/verify-argocd.sh --static
 
       - name: tag_pr_guard 테스트
-        run: uv run --locked --project scripts/tag_pr_guard pytest -q
+        # --directory: 그 폴더에서 실행해야 pyproject.toml의 testpaths(tests/)를 읽는다. --project만 주면 repo 맨 위에서
+        # pytest가 돌아 scripts/test_*.py까지 이 환경(다른 의존성)으로 주워 실패한다(2026-12-16, jsonschema 없음)
+        run: uv run --locked --directory scripts/tag_pr_guard pytest -q
 
       - name: terraform validate
         run: |
