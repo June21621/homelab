@@ -171,6 +171,9 @@ DISABLED_RULE_GROUP = re.compile(
     r"^(etcd|kube-scheduler|kubernetes-system-(controller-manager|scheduler|kube-proxy)"
     r"|kube-apiserver-(burnrate|histogram|slos|availability)|windows)"
 )
+# 기본 규칙 중 이름으로 끈 것(defaultRules.disabled). 15분 창에서 실패 1%만 넘어도 울려서 Watchdog 핑(1분 1회)
+# 한 번 실패에 warning+critical이 함께 왔다(2026-12-16). rules/alertmanager.yaml의 AlertmanagerDiscordFailing이 대신한다
+DISABLED_DEFAULT_ALERTS = ("AlertmanagerFailedToSendAlerts", "AlertmanagerClusterFailedToSendAlerts")
 # 비밀값은 KSOPS Secret을 파일로 마운트해 경로로만 참조한다 (§3.3)
 RECEIVER_FILES = {
     ("discord_configs", "webhook_url_file"): "/etc/alertmanager/secrets/alertmanager-receivers/discord-webhook-url",
@@ -313,6 +316,9 @@ def check_monitoring(docs):
             for g in (d.get("spec") or {}).get("groups") or []:
                 if DISABLED_RULE_GROUP.match(g.get("name", "")):
                     errors.append(f"끈 기본 규칙 그룹이 있음: {g['name']} ({name})")
+                for r in g.get("rules") or []:
+                    if r.get("alert") in DISABLED_DEFAULT_ALERTS:
+                        errors.append(f"끈 기본 알림이 있음: {r['alert']} ({name}) — defaultRules.disabled")
     for p in (d for d in docs if d.get("kind") == "Prometheus"):
         if (p.get("spec") or {}).get("retention") != "7d":
             errors.append(f"Prometheus/{p['metadata']['name']}: retention은 7d")

@@ -1,0 +1,27 @@
+# Alertmanager 전송 실패 감시. 차트 기본 규칙(AlertmanagerFailedToSendAlerts·ClusterFailedToSendAlerts)을 대신한다
+# (values.yaml defaultRules.disabled). 기본 규칙은 15분 창에서 실패 1%만 넘어도 울려 Watchdog 핑 한 번 실패에
+# warning·critical이 함께 왔다(2026-12-16).
+# - Discord: 보낸 것의 절반 넘게가 15분 동안 실패할 때만. 이 알림도 Discord로 가므로 복구 뒤에 보일 수 있다
+# - healthchecks 핑(webhook): 감시하지 않는다. 핑이 15분 끊기면 healthchecks.io가 이메일로 알린다(감시자 감시)
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: alertmanager
+  namespace: monitoring
+spec:
+  groups:
+    - name: homelab.alertmanager
+      rules:
+        - alert: AlertmanagerDiscordFailing
+          expr: |
+            (
+              rate(alertmanager_notifications_failed_total{integration="discord"}[15m])
+            / ignoring (reason) group_left
+              rate(alertmanager_notifications_total{integration="discord"}[15m])
+            ) > 0.5
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Discord 알림 전송이 15분 넘게 대부분 실패 ({{ $labels.reason }})"
+            description: 웹훅 URL(Secret)·Discord 장애·네트워크를 확인한다. 이 알림도 Discord로 가므로 복구된 뒤에야 보일 수 있다. 노드 전체가 끊기면 healthchecks.io·CloudWatch가 이메일로 알린다.
