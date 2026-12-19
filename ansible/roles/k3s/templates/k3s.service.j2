@@ -13,6 +13,9 @@ EnvironmentFile=-/etc/sysconfig/%N
 KillMode=process
 Delegate=yes
 User=root
+# 7-4: etcd S3 스냅샷은 config.yaml에 키가 없으면 이 파일의 [default]를 읽는다(k3s pkg/etcd/s3의 자격 증명 체인).
+# SSM Agent가 하이브리드 역할의 임시 자격 증명을 30분마다 여기에 갱신한다(설계 §3.10). 키가 있으면 키가 먼저다
+Environment=AWS_SHARED_CREDENTIALS_FILE=/root/.aws/credentials
 LimitNOFILE=1048576
 LimitNPROC=infinity
 LimitCORE=infinity

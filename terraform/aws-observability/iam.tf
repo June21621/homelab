@@ -43,6 +43,21 @@ resource "aws_iam_role_policy" "ssm_hybrid" {
         Resource  = "*"
         Condition = { StringEquals = { "cloudwatch:namespace" = "CWAgent" } }
       },
+      # 7-4: k3s etcd 스냅샷을 장기 키(homelab-k3s-backup) 대신 이 임시 자격 증명으로 올린다 (설계 §3.10).
+      # 백업 버킷 하나만. 삭제는 k3s가 보존 개수(etcd-s3-retention)를 넘은 스냅샷을 지울 때 쓴다.
+      # 경계(homelab-boundary)에 같은 권한이 미리 들어 있다(scripts/aws-bootstrap.sh)
+      {
+        Sid      = "BackupBucketList"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket", "s3:GetBucketLocation"]
+        Resource = "arn:aws:s3:::june21621-homelab-k3s-backup"
+      },
+      {
+        Sid      = "BackupBucketObjects"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Resource = "arn:aws:s3:::june21621-homelab-k3s-backup/*"
+      },
     ]
   })
 }
