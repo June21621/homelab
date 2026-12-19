@@ -272,3 +272,91 @@ def test_argocd_metrics_services_required():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# --- 7-5 "Ingress = 공개" (7단계 설계 §3.7) ---
+# Tunnel이 모든 요청을 Traefik으로 넘기므로, 공개 리소스를 하나 만들면 곧 인터넷 공개다
+
+def public_doc(kind, name="x", **spec):
+    api = {"Ingress": "networking.k8s.io/v1", "Service": "v1",
+           "Gateway": "gateway.networking.k8s.io/v1", "HTTPRoute": "gateway.networking.k8s.io/v1"}.get(kind, "traefik.io/v1alpha1")
+    return {"apiVersion": api, "kind": kind, "metadata": {"name": name}, "spec": spec}
+
+
+def ingress(*hosts, cls="traefik", name="portfolio"):
+    spec = {"rules": [{"host": h} if h is not None else {} for h in hosts]}
+    if cls is not None:
+        spec["ingressClassName"] = cls
+    return public_doc("Ingress", name, **spec)
+
+
+PUBLIC_DOCS = [
+    public_doc("Ingress"),
+    public_doc("IngressRoute"),
+    public_doc("IngressRouteTCP"),
+    public_doc("IngressRouteUDP"),
+    public_doc("Gateway"),
+    public_doc("HTTPRoute"),
+    public_doc("Service", type="LoadBalancer"),
+    public_doc("Service", type="NodePort"),
+]
+
+
+@pytest.mark.parametrize("doc", PUBLIC_DOCS, ids=lambda d: d["kind"] + d["spec"].get("type", ""))
+def test_public_kinds_forbidden_in_admin_apps(doc):
+    """Helm values 한 줄(server.ingress.enabled 등)로 ArgoCD·Grafana가 공개되는 실수를 막는다"""
+    assert any("공개 리소스" in e for e in cr.check_argocd([doc])), "argocd"
+    assert any("공개 리소스" in e for e in cr.check_monitoring(good_docs() + [doc])), "monitoring"
+
+
+@pytest.mark.parametrize("svc_type", [None, "ClusterIP"])
+def test_clusterip_service_allowed(svc_type):
+    doc = public_doc("Service", **({"type": svc_type} if svc_type else {}))
+    assert cr.check_no_public([doc]) == []
+
+
+def test_lab_ingressroute_rejected():
+    """lab은 chaos(/chaos/memory·/chaos/crash)가 켜져 있어 공개하면 아무나 노드를 넘어뜨린다"""
+    assert any("공개 리소스" in e for e in cr.check_app([public_doc("IngressRoute", "lab")], chaos=True))
+
+
+def test_prod_without_ingress_passes(monkeypatch):
+    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    assert cr.check_prod_ingress([]) == []
+
+
+def test_prod_ingress_without_domain_rejected(monkeypatch):
+    """도메인을 정하기 전(PUBLIC_DOMAIN = None)에는 prod Ingress도 막는다 — 안전한 기본값"""
+    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", None)
+    assert cr.check_prod_ingress([ingress("example.com")])
+
+
+@pytest.mark.parametrize("host", ["example.com", "www.example.com"])
+def test_prod_ingress_allowed_hosts(monkeypatch, host):
+    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    assert cr.check_prod_ingress([ingress(host)]) == []
+
+
+@pytest.mark.parametrize("host", ["a.b.example.com", "*.example.com", "example.com.evil.net", "evilexample.com", None])
+def test_prod_ingress_bad_hosts(monkeypatch, host):
+    """무료 인증서는 도메인과 한 단계 아래까지. 와일드카드·다른 도메인·Host 없음(모든 이름 받음) 금지"""
+    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    assert cr.check_prod_ingress([ingress(host)])
+
+
+@pytest.mark.parametrize("cls", [None, "nginx"])
+def test_prod_ingress_class_required(monkeypatch, cls):
+    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    assert cr.check_prod_ingress([ingress("example.com", cls=cls)])
+
+
+@pytest.mark.parametrize("doc", [public_doc("IngressRoute"), public_doc("Service", type="NodePort")], ids=["IngressRoute", "NodePort"])
+def test_prod_other_public_kinds_rejected(monkeypatch, doc):
+    """prod도 Ingress만. Traefik 전용 IngressRoute 등은 검사 우회 통로가 된다"""
+    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    assert cr.check_prod_ingress([doc])
+
+
+def test_prod_check_wired_into_app(monkeypatch):
+    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", None)
+    assert any("Ingress" in e for e in cr.check_app([ingress("example.com")], chaos=False))

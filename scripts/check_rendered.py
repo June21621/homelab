@@ -64,7 +64,7 @@ def check_argocd(docs):
         # applicationset은 차트에 끄는 옵션이 없어 replicas 0으로 끈다 (파드 없음 = 메모리 0)
         if any(part in name for part in DISABLED_ARGOCD_PARTS) and w["spec"].get("replicas", 1) != 0:
             errors.append(f"꺼야 할 컴포넌트가 떠 있음: {w['kind']}/{name}")
-    return errors + check_ksops(docs)
+    return errors + check_ksops(docs) + check_no_public(docs)
 
 
 def check_ksops(docs):
@@ -110,6 +110,63 @@ def check_root(docs):
     return errors
 
 
+# --- "Ingress = 공개" (7단계 설계 §3.7, ADR 0012) ---
+# Cloudflare Tunnel이 모든 요청을 Traefik으로 넘긴다. 그래서 아래 리소스를 하나 만들면 곧 인터넷 공개다.
+# 관리 UI(argocd·monitoring)·chaos가 켜진 앱(lab)·cloudflared에는 금지, prod는 Ingress만 허용한다
+PUBLIC_KINDS = {"Ingress", "IngressRoute", "IngressRouteTCP", "IngressRouteUDP", "Gateway", "HTTPRoute"}
+PUBLIC_SERVICE_TYPES = {"LoadBalancer", "NodePort"}
+# 공개 도메인. 정하기 전(None)에는 prod Ingress도 막는다 — 도메인을 산 뒤 7-7에서 넣는다
+PUBLIC_DOMAIN: str | None = None
+
+
+def public_resources(docs):
+    """인터넷에서 닿을 수 있게 만드는 리소스: 라우팅 규칙 종류 + 노드 포트·외부 IP를 여는 Service"""
+    return [d for d in docs if d.get("kind") in PUBLIC_KINDS
+            or (d.get("kind") == "Service" and (d.get("spec") or {}).get("type") in PUBLIC_SERVICE_TYPES)]
+
+
+def describe(doc):
+    svc_type = (doc.get("spec") or {}).get("type")
+    return f"{doc['kind']}{'(' + svc_type + ')' if doc['kind'] == 'Service' else ''}/{doc['metadata']['name']}"
+
+
+def check_no_public(docs):
+    return [f"공개 리소스 금지: {describe(d)} — 이 앱은 인터넷에 열면 안 됨 (Ingress = 공개)" for d in public_resources(docs)]
+
+
+def allowed_public_host(host):
+    """정확히 도메인이거나 그 한 단계 아래 이름. 무료 인증서(Universal SSL)가 덮는 범위, 와일드카드 금지"""
+    if not PUBLIC_DOMAIN or not host:
+        return False
+    if host == PUBLIC_DOMAIN:
+        return True
+    label, dot, rest = host.partition(".")
+    return bool(dot) and rest == PUBLIC_DOMAIN and label not in ("", "*") and "*" not in label
+
+
+def check_prod_ingress(docs):
+    errors = []
+    for d in public_resources(docs):
+        where = describe(d)
+        if d["kind"] != "Ingress":
+            errors.append(f"prod 공개는 Ingress만: {where}")
+            continue
+        if PUBLIC_DOMAIN is None:
+            errors.append(f"{where}: 공개 도메인(PUBLIC_DOMAIN)을 정하기 전에는 Ingress 금지")
+            continue
+        spec = d.get("spec") or {}
+        if spec.get("ingressClassName") != "traefik":
+            errors.append(f"{where}: ingressClassName은 traefik")
+        rules = spec.get("rules") or []
+        if not rules or spec.get("defaultBackend"):
+            errors.append(f"{where}: 모든 이름을 받는 규칙(Host 없음·defaultBackend) 금지")
+        for r in rules:
+            host = r.get("host")
+            if not allowed_public_host(host):
+                errors.append(f"{where}: Host {host!r}는 {PUBLIC_DOMAIN} 또는 그 한 단계 아래만 (와일드카드 금지)")
+    return errors
+
+
 # 태그(:커밋 SHA)는 사람이 읽기 위한 것, 실제로 받는 이미지는 digest로 고정한다(태그는 덮어쓸 수 있다)
 SHA_TAG = re.compile(r":[0-9a-f]{40}@sha256:[0-9a-f]{64}$")
 
@@ -137,7 +194,8 @@ def check_app(docs, chaos):
                 errors.append(f"{where}: prod에서는 CHAOS_ENABLED가 꺼져 있어야 함")
             if chaos and not on:
                 errors.append(f"{where}: lab에서는 CHAOS_ENABLED=true 필요")
-    return errors
+    # chaos가 켜진 앱은 공개하면 아무나 노드를 넘어뜨린다(/chaos/memory·/chaos/crash). prod는 Ingress만, 도메인 규칙대로
+    return errors + (check_no_public(docs) if chaos else check_prod_ingress(docs))
 
 
 FINALIZER = "resources-finalizer.argocd.argoproj.io"
@@ -322,7 +380,7 @@ def check_monitoring(docs):
     for p in (d for d in docs if d.get("kind") == "Prometheus"):
         if (p.get("spec") or {}).get("retention") != "7d":
             errors.append(f"Prometheus/{p['metadata']['name']}: retention은 7d")
-    return errors + check_alertmanager(alertmanager_config(docs))
+    return errors + check_alertmanager(alertmanager_config(docs)) + check_no_public(docs)
 
 
 CHECKS = {
