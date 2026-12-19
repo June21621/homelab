@@ -1,7 +1,7 @@
 # etcd를 S3 스냅샷 시점으로 되돌린다. 실행: make etcd-restore SNAPSHOT=<스냅샷 파일명>
 # 스냅샷 이후의 클러스터 변경은 모두 사라진다. 새 호스트에서도 같은 토큰(SOPS)으로 복원된다.
 # 토큰·S3 설정은 make host가 놓은 /etc/rancher/k3s/config.yaml에서 k3s가 직접 읽는다(명령줄에 비밀값을 두지 않음).
-# 새 호스트 순서: make host → make etcd-restore → make kubeconfig(CA가 스냅샷 것으로 바뀜) → make verify-k3s
+# 새 호스트 순서: make aws-register(SSM 자격 증명) → make host → make etcd-restore → make kubeconfig(CA가 스냅샷 것으로 바뀜) → make verify-k3s
 - name: Etcd S3 스냅샷 복원
   hosts: homelab
   gather_facts: false
@@ -40,9 +40,12 @@
 
     # config.yaml의 etcd-s3: true 때문에 스냅샷을 S3에서 받는다. 비밀값이 명령줄에 없으니
     # 출력을 숨기지 않는다 — 실패하면 원인(스냅샷 이름, S3 권한, 토큰 불일치)이 그대로 보여야 한다
+    # S3 자격 증명은 SSM 하이브리드 임시 자격 증명 파일(7-4b, config.yaml에 키 없음). SSM 등록이 먼저 돼 있어야 한다
     - name: 스냅샷으로 cluster-reset
       ansible.builtin.command:
         argv: [k3s, server, --cluster-reset, "--cluster-reset-restore-path={{ snapshot }}"]
+      environment:
+        AWS_SHARED_CREDENTIALS_FILE: /root/.aws/credentials
       changed_when: true
 
     - name: K3s 시작

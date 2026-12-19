@@ -36,7 +36,7 @@ k3s_etcd_s3_bucket: june21621-homelab-k3s-backup
 k3s_etcd_s3_region: ap-northeast-2
 k3s_etcd_s3_folder: etcd
 k3s_etcd_s3_retention: 28
-# k3s_token, k3s_etcd_s3_access_key, k3s_etcd_s3_secret_key → secrets.sops.yaml
+# k3s_token → secrets.sops.yaml. k3s_etcd_s3_access_key·secret_key도 거기 있지만 쓰지 않는다(7-4b, 되돌리기용, 일주일 뒤 삭제)
 
 # --- aws_observability (7단계: SSM 하이브리드 + CloudWatch Agent) ---
 aws_region: ap-northeast-2
