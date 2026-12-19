@@ -20,5 +20,6 @@ etcd-s3-region: "{{ k3s_etcd_s3_region }}"
 etcd-s3-bucket: "{{ k3s_etcd_s3_bucket }}"
 etcd-s3-folder: "{{ k3s_etcd_s3_folder }}"
 etcd-s3-retention: {{ k3s_etcd_s3_retention }}
-etcd-s3-access-key: "{{ k3s_etcd_s3_access_key }}"
-etcd-s3-secret-key: "{{ k3s_etcd_s3_secret_key }}"
+# 키를 두지 않는다(7-4b): k3s는 키가 없으면 AWS_SHARED_CREDENTIALS_FILE(k3s.service)의 [default]를 읽는다.
+# SSM Agent가 하이브리드 역할의 임시 자격 증명을 30분마다 갱신하는 파일이다. 장기 키 homelab-k3s-backup은
+# 되돌리기용으로 secrets.sops.yaml에만 남겨 두었다가 정기 스냅샷을 일주일 확인한 뒤 지운다(설계 §3.10)
