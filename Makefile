@@ -6,7 +6,7 @@ SHELL := /usr/bin/env bash
 export ANSIBLE_CONFIG := $(CURDIR)/ansible/ansible.cfg
 
 .PHONY: help workstation hooks lint deps agent host host-check kubeconfig verify-k3s etcd-restore \
-	argocd-bootstrap verify-argocd argocd-ui github-plan github-apply tailscale-plan tailscale-apply aws-plan aws-apply aws-register grafana-ui prometheus-ui alertmanager-ui alert-test
+	argocd-bootstrap verify-argocd argocd-ui github-plan github-apply tailscale-plan tailscale-apply aws-plan aws-apply aws-register cloudflare-plan cloudflare-apply grafana-ui prometheus-ui alertmanager-ui alert-test
 
 ANSIBLE := cd ansible && ansible-playbook
 TF_ARGOCD := terraform -chdir=terraform/argocd-bootstrap
@@ -72,6 +72,12 @@ aws-apply: ## AWS 밖의 관측 적용 (첫 적용 뒤 SNS 구독 확인 메일�
 
 aws-register: ## 미니 PC SSM 하이브리드 등록 (Online이면 아무것도 안 함, 아니면 활성화 교체 → 등록 → 옛 등록 해제)
 	bash scripts/aws-register.sh
+
+cloudflare-plan: ## Cloudflare(Tunnel·DNS·www 리다이렉트·/metrics 차단·HTTPS) 변경 미리보기 (API 토큰 입력)
+	bash scripts/tf-run.sh cloudflare plan
+
+cloudflare-apply: ## Cloudflare 적용 (cloudflared가 연결되기 전까지 사이트는 Cloudflare 오류 페이지가 정상)
+	bash scripts/tf-run.sh cloudflare apply
 
 verify-argocd: ## ArgoCD 확인: 모든 Application이 Synced·Healthy (STATIC=1이면 repo 파일만 검사)
 	bash scripts/verify-argocd.sh $(if $(STATIC),--static)
