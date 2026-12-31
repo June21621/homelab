@@ -11,8 +11,10 @@ spec:
     - host: june21621.dev
       http:
         paths:
+          # 첫 화면만. /version·/healthz·/readyz 등 나머지 주소는 밖에서 404 (클러스터 안 상태 확인은 파드로 바로 가서 영향 없음).
+          # 화면에 이미지·CSS가 생기면 그 폴더만 추가한다 (예: path /assets, pathType Prefix)
           - path: /
-            pathType: Prefix
+            pathType: Exact
             backend:
               service:
                 name: portfolio

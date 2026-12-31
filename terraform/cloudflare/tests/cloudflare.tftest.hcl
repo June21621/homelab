@@ -53,12 +53,19 @@ run "cloudflare" {
   # /metrics(요청 경로별 횟수·지연 → 정찰에 쓰일 수 있음)를 모든 호스트에서 403. 대소문자·퍼센트 인코딩·//metrics 변형을 한 식으로
   assert {
     condition = (cloudflare_ruleset.waf.phase == "http_request_firewall_custom"
-      && length(cloudflare_ruleset.waf.rules) == 1
+      && length(cloudflare_ruleset.waf.rules) == 2
       && cloudflare_ruleset.waf.rules[0].action == "block"
       && strcontains(cloudflare_ruleset.waf.rules[0].expression, "lower(url_decode(http.request.uri.path))")
       && strcontains(cloudflare_ruleset.waf.rules[0].expression, "contains \"/metrics\"")
     && !strcontains(cloudflare_ruleset.waf.rules[0].expression, "http.host"))
     error_message = "waf_blocks_metrics_variants: lower(url_decode(경로)) contains \"/metrics\" → block, 호스트 조건 없음"
+  }
+
+  # 보기(GET·HEAD)만. 글쓰기·전송 요청은 집까지 오기 전에 막는다
+  assert {
+    condition = (cloudflare_ruleset.waf.rules[1].action == "block"
+    && cloudflare_ruleset.waf.rules[1].expression == "(not http.request.method in {\"GET\" \"HEAD\"})")
+    error_message = "waf_read_only_methods: GET·HEAD가 아니면 모든 호스트에서 block"
   }
 
   # 항상 HTTPS, 최소 TLS 1.2

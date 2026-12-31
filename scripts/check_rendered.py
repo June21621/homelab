@@ -165,6 +165,13 @@ def check_prod_ingress(docs):
             host = r.get("host")
             if not allowed_public_host(host):
                 errors.append(f"{where}: Host {host!r}는 {PUBLIC_DOMAIN} 또는 그 한 단계 아래만 (와일드카드 금지)")
+            paths = (r.get("http") or {}).get("paths") or []
+            if not paths:
+                errors.append(f"{where}: 열 경로(paths)를 적어야 함")
+            for p in paths:
+                # Prefix /는 앱의 모든 주소를 연다. 화면에 필요한 주소만 Exact로, 자산 폴더는 Prefix로
+                if p.get("pathType") not in ("Exact", "Prefix") or (p.get("pathType") == "Prefix" and p.get("path") in (None, "", "/")):
+                    errors.append(f"{where}: 경로 {p.get('path')!r}({p.get('pathType')}) 금지 — 필요한 주소만 연다")
     return errors
 
 
@@ -175,7 +182,7 @@ SHA_TAG = re.compile(r":[0-9a-f]{40}@sha256:[0-9a-f]{64}$")
 def check_app(docs, chaos):
     """직접 만든 앱(kustomize overlay 렌더링 결과): 메모리 제한, 컨테이너 보안 설정, 이미지 태그는 커밋 SHA,
     Namespace를 앱 리소스로 포함(앱을 지우면 finalizer가 함께 정리), chaos는 lab에서만"""
-    errors = check_resources(docs)
+    errors = check_resources(docs) + check_isolation_policy(docs) + check_traefik_allowed(docs)
     if not any(d.get("kind") == "Namespace" for d in docs):
         errors.append("Namespace 리소스 없음 (CreateNamespace로 만든 네임스페이스는 앱을 지워도 남음)")
     for w in workloads(docs):
@@ -212,8 +219,8 @@ def reaches_private(block):
     return cidr.version == 6 or any(cidr.overlaps(n) and not any(n.subnet_of(e) for e in excepts) for n in PRIVATE_NETS)
 
 
-def check_cloudflared_policy(docs):
-    """Tunnel 규칙이 Cloudflare 쪽에서 바뀌어도 관리 API로 못 가게 하는 두 번째 벽"""
+def check_isolation_policy(docs):
+    """파드가 뚫리거나(공개 앱) Tunnel 규칙이 Cloudflare 쪽에서 바뀌어도(cloudflared) 관리 API·집 안 기기로 못 가게"""
     policies = [d for d in docs if d.get("kind") == "NetworkPolicy"]
     errors = []
     if not any(p["spec"].get("podSelector") == {} and set(p["spec"].get("policyTypes") or []) == {"Ingress", "Egress"}
@@ -221,6 +228,8 @@ def check_cloudflared_policy(docs):
         errors.append("NetworkPolicy: 네임스페이스의 모든 파드에 Ingress·Egress를 둘 다 제한하는 정책이 없음")
     # 허용은 정책끼리 합쳐지므로 정책 전부를 본다
     for p in policies:
+        if any(not rule.get("from") for rule in p["spec"].get("ingress") or []):
+            errors.append(f"NetworkPolicy/{p['metadata']['name']}: ingress 규칙에 출처(from)가 필요 (없으면 아무나 들어옴)")
         for rule in p["spec"].get("egress") or []:
             if not rule.get("to") or not rule.get("ports"):
                 errors.append(f"NetworkPolicy/{p['metadata']['name']}: egress 규칙에 대상(to)과 포트(ports)가 모두 필요")
@@ -230,8 +239,29 @@ def check_cloudflared_policy(docs):
     return errors
 
 
+TRAEFIK_NAMESPACE = {"kubernetes.io/metadata.name": "kube-system"}
+TRAEFIK_POD = {"app.kubernetes.io/name": "traefik"}
+
+
+def selects(selector, labels):
+    """라벨 선택자가 이 라벨을 고르는지 (matchLabels, matchExpressions의 In만 — 우리가 쓰는 범위)"""
+    if any(labels.get(k) != v for k, v in (selector.get("matchLabels") or {}).items()):
+        return False
+    return all(e["operator"] == "In" and labels.get(e["key"]) in e["values"] for e in selector.get("matchExpressions") or [])
+
+
+def check_traefik_allowed(docs):
+    """접속 제한이 Traefik까지 막으면 사이트가 열리지 않는다"""
+    peers = [f for d in docs if d.get("kind") == "NetworkPolicy"
+             for r in d["spec"].get("ingress") or [] for f in r.get("from") or []]
+    if any("namespaceSelector" in f and selects(f["namespaceSelector"], TRAEFIK_NAMESPACE)
+           and selects(f.get("podSelector") or {}, TRAEFIK_POD) for f in peers):
+        return []
+    return ["NetworkPolicy: Traefik(kube-system)에서 들어오는 요청이 막혀 있음 — 라벨이 렌더링에서 바뀌지 않았는지 확인"]
+
+
 def check_cloudflared(docs):
-    errors = check_resources(docs) + check_no_public(docs) + check_cloudflared_policy(docs)
+    errors = check_resources(docs) + check_no_public(docs) + check_isolation_policy(docs)
     if not any(d.get("kind") == "Namespace" for d in docs):
         errors.append("Namespace 리소스 없음")
     for w in workloads(docs):

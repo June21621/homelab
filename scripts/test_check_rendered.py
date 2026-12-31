@@ -283,8 +283,9 @@ def public_doc(kind, name="x", **spec):
     return {"apiVersion": api, "kind": kind, "metadata": {"name": name}, "spec": spec}
 
 
-def ingress(*hosts, cls="traefik", name="portfolio"):
-    spec = {"rules": [{"host": h} if h is not None else {} for h in hosts]}
+def ingress(*hosts, cls="traefik", name="portfolio", paths=(("/", "Exact"),)):
+    http = {"paths": [{"path": p, "pathType": t} for p, t in paths]}
+    spec = {"rules": [({"host": h} if h is not None else {}) | {"http": http} for h in hosts]}
     if cls is not None:
         spec["ingressClassName"] = cls
     return public_doc("Ingress", name, **spec)
@@ -447,3 +448,57 @@ def test_public_domain_matches_terraform():
     """검사기의 도메인과 Cloudflare 모듈의 도메인이 어긋나면 엉뚱한 Host가 허용된다"""
     tf = (Path(__file__).parent.parent / "terraform/cloudflare/variables.tf").read_text(encoding="utf-8")
     assert f'default     = "{cr.PUBLIC_DOMAIN}"' in tf
+
+
+# 공개하는 앱이 뚫려도 파드 안에서 ArgoCD·kube API·집 안 기기로 못 넘어가게 (7-7)
+def traefik_peer(pod_selector):
+    return {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}}, "podSelector": pod_selector}
+
+
+def app_policy(**over):
+    spec = {"podSelector": {}, "policyTypes": ["Ingress", "Egress"],
+            "ingress": [{"from": [traefik_peer({"matchLabels": {"app.kubernetes.io/name": "traefik"}})],
+                         "ports": [{"port": 8000}]}]}
+    spec.update(over)
+    return {"kind": "NetworkPolicy", "metadata": {"name": "portfolio"}, "spec": spec}
+
+
+@pytest.mark.parametrize("chaos", [False, True], ids=["prod", "lab"])
+def test_app_needs_isolation_policy(chaos):
+    assert any("NetworkPolicy" in e for e in cr.check_app([], chaos=chaos))
+    assert not any("NetworkPolicy" in e for e in cr.check_app([app_policy()], chaos=chaos))
+
+
+@pytest.mark.parametrize("over", [
+    {"ingress": [{"ports": [{"port": 8000}]}]},
+    {"egress": [{}]},
+    {"policyTypes": ["Ingress"]},
+], ids=["아무나 들어옴", "어디로든 나감", "나가는 제한 없음"])
+def test_app_policy_must_restrict(over):
+    assert any("NetworkPolicy" in e for e in cr.check_app([app_policy(**over)], chaos=False))
+
+
+@pytest.mark.parametrize("selector,ok", [
+    ({"matchLabels": {"app.kubernetes.io/name": "traefik"}}, True),
+    ({"matchExpressions": [{"key": "app.kubernetes.io/name", "operator": "In", "values": ["traefik"]}]}, True),
+    ({"matchLabels": {"app.kubernetes.io/name": "portfolio"}}, False),
+], ids=["라벨", "식", "라벨이 앱 이름으로 바뀜"])
+def test_app_policy_lets_traefik_in(selector, ok):
+    """kustomize labels(includeSelectors)가 출처의 matchLabels까지 앱 이름으로 덮어써 Traefik이 막힌다(2026-12-31 병합 전 발견)"""
+    docs = [app_policy(ingress=[{"from": [traefik_peer(selector)], "ports": [{"port": 8000}]}])]
+    assert any("Traefik" in e for e in cr.check_app(docs, chaos=False)) is not ok
+
+
+@pytest.mark.parametrize("paths,ok", [
+    ([("/", "Exact")], True),
+    ([("/", "Exact"), ("/assets", "Prefix")], True),
+    ([("/", "Prefix")], False),
+    ([("/", "Exact"), ("/", "Prefix")], False),
+    ([("/", "ImplementationSpecific")], False),
+    ([(None, "Prefix")], False),
+    ([], False),
+], ids=["첫 화면만", "첫 화면+자산 폴더", "전부", "섞어서 전부", "해석이 컨트롤러 마음대로", "경로 없음", "규칙에 경로 없음"])
+def test_prod_ingress_opens_listed_paths_only(monkeypatch, paths, ok):
+    """앱의 모든 주소가 아니라 화면에 필요한 주소만 연다(사용자 2026-12-31). /version·/healthz 등은 밖에서 404"""
+    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    assert (cr.check_prod_ingress([ingress("example.com", paths=paths)]) == []) is ok

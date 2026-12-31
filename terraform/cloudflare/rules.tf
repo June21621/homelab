@@ -34,6 +34,11 @@ resource "cloudflare_ruleset" "waf" {
     description = "block /metrics"
     action      = "block"
     expression  = "(lower(url_decode(http.request.uri.path)) contains \"/metrics\")"
+    }, {
+    # 지금 공개하는 것은 보기만 하는 화면이다. 글쓰기가 필요한 서비스를 열 때 그 주소만 예외로 둔다
+    description = "read-only methods"
+    action      = "block"
+    expression  = "(not http.request.method in {\"GET\" \"HEAD\"})"
   }]
 }
 

@@ -1,0 +1,21 @@
+# 앱이 뚫려도 파드 안에서 ArgoCD·kube API·집 안 기기로 넘어가지 못하게 한다 (공개 앱의 피해 범위 제한)
+# - 들어오는 것: Traefik에서 앱 포트로만. 상태 확인(kubelet)과 port-forward는 노드에서 오므로 막히지 않는다
+# - 나가는 것: 전부 막음(DNS 포함). 이 앱은 밖으로 접속할 일이 없다. 필요해지면 갈 곳만 골라 egress에 적는다
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: portfolio
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            # matchLabels로 쓰면 kustomization.yaml의 labels(includeSelectors)가 값을 portfolio로 덮어써 Traefik이 막힌다
+            matchExpressions:
+              - {key: app.kubernetes.io/name, operator: In, values: [traefik]}
+      ports:
+        - {protocol: TCP, port: http}
