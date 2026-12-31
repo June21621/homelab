@@ -9,5 +9,5 @@ patches:
   - path: ./chaos-patch.yaml
 images:
   - name: ghcr.io/june21621/portfolio
-    newTag: "e8a63658bd004b0213be6e3d7738fd5540f052a9"
-    digest: sha256:f6feb7076d750dd69d876ccef5e2c9dd72537f7e0a37227b07c6dee77acbdf58
+    newTag: "6dd8d1f5e60085e610486517afa4441eb2213c2a"
+    digest: sha256:1c4e3ce06555e44db659bd5a1b22178b3a6d1b68478fb16ed75773f2af65f505
