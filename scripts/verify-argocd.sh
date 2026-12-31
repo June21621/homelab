@@ -74,6 +74,20 @@ argocd_render_ok() {
   uv run --quiet --script scripts/check_rendered.py argocd <<<"${out}"
 }
 
+# 비밀값이 아닌 resources/만 렌더링한다 (CI에는 age 키가 없다)
+cloudflared_render_ok() {
+  local out
+  out="$(kubectl kustomize gitops/platform/cloudflared/resources)" || return 1
+  uv run --quiet --script scripts/check_rendered.py cloudflared <<<"${out}"
+}
+
+# 토큰 파일 없이 병합하면 앱이 동기화되지 않는다. 이름·키가 Deployment의 secretKeyRef와 같은지도 본다(암호화 여부는 pre-commit)
+cloudflared_secret_ok() {
+  local f=gitops/platform/cloudflared/secrets.sops.yaml
+  [[ -f "${f}" ]] || { echo "${f} 없음: make cloudflared-secret"; return 1; }
+  grep -qE '^ +name: cloudflared-token$' "${f}" && grep -qE '^ +token: ENC\[' "${f}"
+}
+
 # monitoring Application의 Helm 소스(chart: kube-prometheus-stack)에 적힌 차트 버전
 monitoring_chart_version() {
   awk '/chart: kube-prometheus-stack/ { f = 1 } f && /targetRevision:/ { print $2; exit }' "${MONITORING_APP}"
@@ -151,6 +165,9 @@ static_checks() {
   check "서비스 앱은 finalizer 있음, argocd·root·monitoring은 없음" apps_finalizer_ok
   check "portfolio prod: 제한·보안 설정·SHA 태그·Namespace, chaos 꺼짐" app_overlay_ok portfolio prod app-prod
   check "portfolio lab: 제한·보안 설정·SHA 태그·Namespace, chaos 켜짐" app_overlay_ok portfolio lab app-lab
+  check "cloudflared: 제한·보안 설정·버전+digest, 공개 리소스 없음, NetworkPolicy가 사설 대역을 막음" cloudflared_render_ok
+  check "cloudflared 토큰 파일: 있음·암호화됨·이름이 맞음" cloudflared_secret_ok
+  check "cloudflared-secret.sh: 토큰을 화면에 안 찍고, 같으면 그대로, 못 읽으면 기존 유지" bash scripts/test-cloudflared-secret.sh
   check "bump-tag.sh: newTag·digest 두 줄만 바꾸고 잘못된 입력은 거부" bash scripts/test-bump-tag.sh
   check "tf-run.sh: 모듈 폴더에서 실행, 추가 인자 전달, 잘못된 입력은 거부" bash scripts/test-tf-run.sh
   check "AWS 권한 세트·경계: 명령 통로 없음, 역할은 경계 필수, PassRole은 SSM만" uv run --quiet --script scripts/test_aws_policy.py

@@ -6,7 +6,7 @@ SHELL := /usr/bin/env bash
 export ANSIBLE_CONFIG := $(CURDIR)/ansible/ansible.cfg
 
 .PHONY: help workstation hooks lint deps agent host host-check kubeconfig verify-k3s etcd-restore \
-	argocd-bootstrap verify-argocd argocd-ui github-plan github-apply tailscale-plan tailscale-apply aws-plan aws-apply aws-register cloudflare-plan cloudflare-apply grafana-ui prometheus-ui alertmanager-ui alert-test
+	argocd-bootstrap verify-argocd argocd-ui github-plan github-apply tailscale-plan tailscale-apply aws-plan aws-apply aws-register cloudflare-plan cloudflare-apply cloudflared-secret grafana-ui prometheus-ui alertmanager-ui alert-test
 
 ANSIBLE := cd ansible && ansible-playbook
 TF_ARGOCD := terraform -chdir=terraform/argocd-bootstrap
@@ -78,6 +78,9 @@ cloudflare-plan: ## Cloudflare(Tunnel·DNS·www 리다이렉트·/metrics 차단
 
 cloudflare-apply: ## Cloudflare 적용 (cloudflared가 연결되기 전까지 사이트는 Cloudflare 오류 페이지가 정상)
 	bash scripts/tf-run.sh cloudflare apply
+
+cloudflared-secret: ## Tunnel 토큰을 Terraform 출력에서 SOPS 파일로 (화면에 찍지 않음, 같으면 그대로)
+	bash scripts/cloudflared-secret.sh
 
 verify-argocd: ## ArgoCD 확인: 모든 Application이 Synced·Healthy (STATIC=1이면 repo 파일만 검사)
 	bash scripts/verify-argocd.sh $(if $(STATIC),--static)

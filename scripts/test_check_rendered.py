@@ -360,3 +360,90 @@ def test_prod_other_public_kinds_rejected(monkeypatch, doc):
 def test_prod_check_wired_into_app(monkeypatch):
     monkeypatch.setattr(cr, "PUBLIC_DOMAIN", None)
     assert any("Ingress" in e for e in cr.check_app([ingress("example.com")], chaos=False))
+
+
+# --- 7-7 cloudflared (7단계 설계 §3.6·§3.8) ---
+PRIVATE_RANGES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"]
+
+
+def cloudflared_docs():
+    """정상 배포. 각 테스트가 한 군데만 망가뜨린다"""
+    return [
+        {"kind": "Namespace", "metadata": {"name": "cloudflared"}},
+        {"kind": "Deployment", "metadata": {"name": "cloudflared"}, "spec": {
+            "strategy": {"rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}},
+            "template": {"spec": {
+                "automountServiceAccountToken": False,
+                "securityContext": {"runAsNonRoot": True},
+                "containers": [{"name": "cloudflared", "resources": RES,
+                                "image": "cloudflare/cloudflared:2026.12.0@sha256:" + "a" * 64,
+                                "securityContext": {"readOnlyRootFilesystem": True}}]}}}},
+        {"kind": "Service", "metadata": {"name": "cloudflared-metrics"}, "spec": {"type": "ClusterIP"}},
+        {"kind": "NetworkPolicy", "metadata": {"name": "cloudflared"}, "spec": {
+            "podSelector": {}, "policyTypes": ["Ingress", "Egress"],
+            "egress": [
+                {"to": [{"namespaceSelector": {}, "podSelector": {}}], "ports": [{"port": 8000}]},
+                {"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": list(PRIVATE_RANGES)}}], "ports": [{"port": 7844}]},
+            ]}},
+    ]
+
+
+def by_kind(docs, kind):
+    return next(d for d in docs if d["kind"] == kind)
+
+
+def test_cloudflared_good_passes():
+    assert cr.check_cloudflared(cloudflared_docs()) == []
+
+
+def _container(docs):
+    return by_kind(docs, "Deployment")["spec"]["template"]["spec"]["containers"][0]
+
+
+CLOUDFLARED_BREAKS = {
+    "limits 없음": (lambda d: _container(d).pop("resources"), "limits.memory"),
+    "공개 리소스": (lambda d: d.append(public_doc("Ingress")), "공개 리소스"),
+    "NetworkPolicy 없음": (lambda d: d.remove(by_kind(d, "NetworkPolicy")), "NetworkPolicy"),
+    "root 실행": (lambda d: by_kind(d, "Deployment")["spec"]["template"]["spec"].pop("securityContext"), "runAsNonRoot"),
+    "쓰기 가능한 루트": (lambda d: _container(d).pop("securityContext"), "readOnlyRootFilesystem"),
+    "digest 없음": (lambda d: _container(d).update(image="cloudflare/cloudflared:2026.12.0"), "digest"),
+    "latest 태그": (lambda d: _container(d).update(image="cloudflare/cloudflared:latest@sha256:" + "a" * 64), "digest"),
+    "maxUnavailable": (lambda d: by_kind(d, "Deployment")["spec"].pop("strategy"), "maxUnavailable"),
+    "API 토큰 마운트": (lambda d: by_kind(d, "Deployment")["spec"]["template"]["spec"].pop("automountServiceAccountToken"), "automount"),
+    "Namespace 없음": (lambda d: d.remove(by_kind(d, "Namespace")), "Namespace"),
+}
+
+
+@pytest.mark.parametrize("name", CLOUDFLARED_BREAKS)
+def test_cloudflared_checks(name):
+    breaker, expected = CLOUDFLARED_BREAKS[name]
+    docs = cloudflared_docs()
+    breaker(docs)
+    errors = cr.check_cloudflared(docs)
+    assert any(expected in e for e in errors), errors
+
+
+# Tunnel 규칙은 Cloudflare 쪽에 있어 Git 검사를 건너뛰고 바뀔 수 있다. NetworkPolicy가 두 번째 벽이다
+POLICY_BREAKS = {
+    "일부 파드만": lambda s: s.update(podSelector={"matchLabels": {"app": "other"}}),
+    "Egress 제한 없음": lambda s: s.update(policyTypes=["Ingress"]),
+    "Ingress 제한 없음": lambda s: s.update(policyTypes=["Egress"]),
+    "대상 없는 egress": lambda s: s["egress"].append({"ports": [{"port": 443}]}),
+    "포트 없는 egress": lambda s: s["egress"][0].pop("ports"),
+    "사설 대역 허용": lambda s: s["egress"][1]["to"][0]["ipBlock"].update({"except": PRIVATE_RANGES[:2]}),
+    "사설 대역 직접 허용": lambda s: s["egress"][1]["to"][0].update(ipBlock={"cidr": "192.168.35.0/24"}),
+}
+
+
+@pytest.mark.parametrize("name", POLICY_BREAKS)
+def test_cloudflared_policy_checks(name):
+    docs = cloudflared_docs()
+    POLICY_BREAKS[name](by_kind(docs, "NetworkPolicy")["spec"])
+    errors = cr.check_cloudflared(docs)
+    assert any("NetworkPolicy" in e for e in errors), errors
+
+
+def test_public_domain_matches_terraform():
+    """검사기의 도메인과 Cloudflare 모듈의 도메인이 어긋나면 엉뚱한 Host가 허용된다"""
+    tf = (Path(__file__).parent.parent / "terraform/cloudflare/variables.tf").read_text(encoding="utf-8")
+    assert f'default     = "{cr.PUBLIC_DOMAIN}"' in tf

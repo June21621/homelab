@@ -9,6 +9,7 @@
 """
 
 import base64
+import ipaddress
 import re
 import sys
 
@@ -115,8 +116,8 @@ def check_root(docs):
 # 관리 UI(argocd·monitoring)·chaos가 켜진 앱(lab)·cloudflared에는 금지, prod는 Ingress만 허용한다
 PUBLIC_KINDS = {"Ingress", "IngressRoute", "IngressRouteTCP", "IngressRouteUDP", "Gateway", "HTTPRoute"}
 PUBLIC_SERVICE_TYPES = {"LoadBalancer", "NodePort"}
-# 공개 도메인. 정하기 전(None)에는 prod Ingress도 막는다 — 도메인을 산 뒤 7-7에서 넣는다
-PUBLIC_DOMAIN: str | None = None
+# 공개 도메인. terraform/cloudflare/variables.tf의 zone_name과 같아야 한다(테스트가 확인). None이면 prod Ingress도 막는다
+PUBLIC_DOMAIN: str | None = "june21621.dev"
 
 
 def public_resources(docs):
@@ -196,6 +197,58 @@ def check_app(docs, chaos):
                 errors.append(f"{where}: lab에서는 CHAOS_ENABLED=true 필요")
     # chaos가 켜진 앱은 공개하면 아무나 노드를 넘어뜨린다(/chaos/memory·/chaos/crash). prod는 Ingress만, 도메인 규칙대로
     return errors + (check_no_public(docs) if chaos else check_prod_ingress(docs))
+
+
+# --- cloudflared (7단계 설계 §3.6·§3.8) ---
+VERSION_DIGEST = re.compile(r":\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+# 인터넷(0.0.0.0/0)으로 나가는 규칙에서 빼야 하는 대역: 파드·서비스, 사설망(노드 주소), Tailscale
+PRIVATE_NETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")]
+
+
+def reaches_private(block):
+    """ipBlock이 사설 대역에 닿는지. except가 그 대역을 통째로 덮어야 안 닿는 것으로 본다"""
+    cidr = ipaddress.ip_network(block["cidr"])
+    excepts = [ipaddress.ip_network(e) for e in block.get("except") or []]
+    return cidr.version == 6 or any(cidr.overlaps(n) and not any(n.subnet_of(e) for e in excepts) for n in PRIVATE_NETS)
+
+
+def check_cloudflared_policy(docs):
+    """Tunnel 규칙이 Cloudflare 쪽에서 바뀌어도 관리 API로 못 가게 하는 두 번째 벽"""
+    policies = [d for d in docs if d.get("kind") == "NetworkPolicy"]
+    errors = []
+    if not any(p["spec"].get("podSelector") == {} and set(p["spec"].get("policyTypes") or []) == {"Ingress", "Egress"}
+               for p in policies):
+        errors.append("NetworkPolicy: 네임스페이스의 모든 파드에 Ingress·Egress를 둘 다 제한하는 정책이 없음")
+    # 허용은 정책끼리 합쳐지므로 정책 전부를 본다
+    for p in policies:
+        for rule in p["spec"].get("egress") or []:
+            if not rule.get("to") or not rule.get("ports"):
+                errors.append(f"NetworkPolicy/{p['metadata']['name']}: egress 규칙에 대상(to)과 포트(ports)가 모두 필요")
+            for to in rule.get("to") or []:
+                if "ipBlock" in to and reaches_private(to["ipBlock"]):
+                    errors.append(f"NetworkPolicy/{p['metadata']['name']}: {to['ipBlock']['cidr']}가 사설 대역에 닿음 (except 필요)")
+    return errors
+
+
+def check_cloudflared(docs):
+    errors = check_resources(docs) + check_no_public(docs) + check_cloudflared_policy(docs)
+    if not any(d.get("kind") == "Namespace" for d in docs):
+        errors.append("Namespace 리소스 없음")
+    for w in workloads(docs):
+        name, pod = w["metadata"]["name"], w["spec"]["template"]["spec"]
+        if ((w["spec"].get("strategy") or {}).get("rollingUpdate") or {}).get("maxUnavailable") != 0:
+            errors.append(f"{name}: maxUnavailable: 0 필요 (새 파드가 연결된 뒤 옛 파드를 내림)")
+        if pod.get("automountServiceAccountToken") is not False:
+            errors.append(f"{name}: automountServiceAccountToken: false 필요")
+        for c in containers(w):
+            sec = c.get("securityContext") or {}
+            if not (sec.get("runAsNonRoot") or (pod.get("securityContext") or {}).get("runAsNonRoot")):
+                errors.append(f"{name}/{c['name']}: runAsNonRoot: true 필요")
+            if not sec.get("readOnlyRootFilesystem"):
+                errors.append(f"{name}/{c['name']}: readOnlyRootFilesystem: true 필요")
+            if not VERSION_DIGEST.search(c.get("image", "")):
+                errors.append(f"{name}/{c['name']}: 이미지는 버전 태그 + sha256 digest ({c.get('image')})")
+    return errors
 
 
 FINALIZER = "resources-finalizer.argocd.argoproj.io"
@@ -385,6 +438,7 @@ def check_monitoring(docs):
 
 CHECKS = {
     "argocd": check_argocd,
+    "cloudflared": check_cloudflared,
     "monitoring": check_monitoring,
     "root": check_root,
     "apps": check_apps,

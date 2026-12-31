@@ -1,0 +1,20 @@
+# Ingress = 인터넷 공개. Cloudflare Tunnel이 모든 요청을 Traefik으로 넘기므로, 이 파일이 있는 동안 june21621.dev가 열린다.
+# 공개를 멈추려면 이 파일을 지우는 PR. 허용 조건은 scripts/check_rendered.py(check_prod_ingress)
+# /metrics는 Cloudflare WAF가, www는 Cloudflare 리다이렉트가 처리한다(terraform/cloudflare/rules.tf)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: portfolio
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: june21621.dev
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: portfolio
+                port:
+                  name: http

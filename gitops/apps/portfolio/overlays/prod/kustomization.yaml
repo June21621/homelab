@@ -5,6 +5,7 @@ namespace: portfolio
 resources:
   - ./namespace.yaml
   - ../../base
+  - ./ingress.yaml
 images:
   - name: ghcr.io/june21621/portfolio
     newTag: "e8a63658bd004b0213be6e3d7738fd5540f052a9"

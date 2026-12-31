@@ -1,0 +1,56 @@
+# CloudflaredTunnelDown 테스트 (promtool test rules)
+# cloudflared_tunnel_ha_connections: Cloudflare와 맺은 연결 수(평소 4). 파드가 없으면 지표 자체가 없다
+rule_files: [cloudflared.yaml]
+evaluation_interval: 1m
+tests:
+  - name: 연결이 0이 되면 5분 뒤 critical
+    interval: 1m
+    input_series:
+      - series: 'cloudflared_tunnel_ha_connections{pod="a"}'
+        values: '4x5 0x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: CloudflaredTunnelDown
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: CloudflaredTunnelDown
+        exp_alerts: &down
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: Cloudflare Tunnel 연결이 5분 넘게 없음 (공개 사이트 접속 불가)
+              description: "cloudflared 파드 상태와 로그를 본다: kubectl -n cloudflared get pods, logs deploy/cloudflared. 토큰(Secret)·집 인터넷·Cloudflare 장애 순으로 확인한다."
+
+  - name: 지표가 아예 없어도(파드 없음) 5분 뒤 critical
+    interval: 1m
+    input_series:
+      - series: 'up{job="other"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CloudflaredTunnelDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: CloudflaredTunnelDown
+        exp_alerts: *down
+
+  - name: 연결이 줄어도 남아 있으면 조용
+    interval: 1m
+    input_series:
+      - series: 'cloudflared_tunnel_ha_connections{pod="a"}'
+        values: '4x5 2x15'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: CloudflaredTunnelDown
+        exp_alerts: []
+
+  - name: 업데이트 중 새 파드가 아직 0이어도 옛 파드가 연결돼 있으면 조용
+    interval: 1m
+    input_series:
+      - series: 'cloudflared_tunnel_ha_connections{pod="old"}'
+        values: '4x20'
+      - series: 'cloudflared_tunnel_ha_connections{pod="new"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: CloudflaredTunnelDown
+        exp_alerts: []

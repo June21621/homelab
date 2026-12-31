@@ -1,0 +1,10 @@
+# Cloudflare Tunnel 연결 프로그램 (7단계 설계 §3.8). 미니 PC가 바깥으로 연결을 열고, 방문자 요청이 그 연결로 들어온다.
+# 어느 주소가 어느 앱으로 가는지는 여기가 아니라 앱의 Ingress가 정한다. Tunnel·DNS 자체는 terraform/cloudflare
+# 비밀값이 아닌 것은 resources/에 따로 둔다: CI에는 age 키가 없어 KSOPS가 든 이 파일은 렌더링할 수 없다
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: cloudflared
+generators:
+  - ./ksops-generator.yaml
+resources:
+  - ./resources
