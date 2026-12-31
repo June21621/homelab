@@ -58,6 +58,17 @@ def check_argocd_metrics(docs):
     return errors
 
 
+INGRESS_HEALTH = "resource.customizations.health.networking.k8s.io_Ingress"
+
+
+def check_ingress_health(docs):
+    """Tunnel로 공개하면 Ingress에 외부 주소가 안 생긴다. 기본 판정은 그 주소를 기다려 앱이 계속 Progressing이다"""
+    cm = next((d for d in docs if d.get("kind") == "ConfigMap" and d["metadata"]["name"] == "argocd-cm"), {})
+    if "Healthy" in (cm.get("data") or {}).get(INGRESS_HEALTH, ""):
+        return []
+    return [f"argocd-cm: {INGRESS_HEALTH} 필요 (없으면 Ingress가 있는 앱이 영원히 Progressing)"]
+
+
 def check_argocd(docs):
     errors = check_resources(docs) + check_argocd_metrics(docs)
     for w in workloads(docs):
@@ -65,7 +76,7 @@ def check_argocd(docs):
         # applicationset은 차트에 끄는 옵션이 없어 replicas 0으로 끈다 (파드 없음 = 메모리 0)
         if any(part in name for part in DISABLED_ARGOCD_PARTS) and w["spec"].get("replicas", 1) != 0:
             errors.append(f"꺼야 할 컴포넌트가 떠 있음: {w['kind']}/{name}")
-    return errors + check_ksops(docs) + check_no_public(docs)
+    return errors + check_ksops(docs) + check_no_public(docs) + check_ingress_health(docs)
 
 
 def check_ksops(docs):
