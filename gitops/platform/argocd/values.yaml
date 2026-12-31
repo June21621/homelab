@@ -18,6 +18,13 @@ configs:
   cm:
     # Kustomize exec 플러그인(KSOPS) 허용
     kustomize.buildOptions: "--enable-alpha-plugins --enable-exec"
+    # Ingress는 만들어지면 정상으로 본다. 기본 판정은 외부 IP(status.loadBalancer)를 기다리는데, 우리는 Cloudflare Tunnel로
+    # 공개해 그 주소가 생기지 않는다 → 앱이 영원히 Progressing(2026-12-31). 실제 접속 가능 여부는 CloudflaredTunnelDown이 본다
+    resource.customizations.health.networking.k8s.io_Ingress: |
+      hs = {}
+      hs.status = "Healthy"
+      hs.message = "Tunnel로 공개 (외부 주소 없음)"
+      return hs
 
 # --- 켜는 컴포넌트 ---
 controller:             # Git 상태와 클러스터 상태를 비교·동기화

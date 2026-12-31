@@ -11,12 +11,15 @@ spec:
     - host: june21621.dev
       http:
         paths:
-          # 첫 화면만. /version·/healthz·/readyz 등 나머지 주소는 밖에서 404 (클러스터 안 상태 확인은 파드로 바로 가서 영향 없음).
-          # 화면에 이미지·CSS가 생기면 그 폴더만 추가한다 (예: path /assets, pathType Prefix)
+          # 첫 화면과 그 화면이 쓰는 그림·CSS·JS만. /version·/healthz·/readyz 등 나머지 주소는 밖에서 404
+          # (클러스터 안 상태 확인은 파드로 바로 가서 영향 없음). 앱은 /assets 밖의 파일을 화면에서 쓰지 않는다(portfolio 테스트가 확인)
           - path: /
             pathType: Exact
-            backend:
+            backend: &portfolio
               service:
                 name: portfolio
                 port:
                   name: http
+          - path: /assets
+            pathType: Prefix
+            backend: *portfolio

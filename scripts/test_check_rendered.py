@@ -502,3 +502,12 @@ def test_prod_ingress_opens_listed_paths_only(monkeypatch, paths, ok):
     """앱의 모든 주소가 아니라 화면에 필요한 주소만 연다(사용자 2026-12-31). /version·/healthz 등은 밖에서 404"""
     monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
     assert (cr.check_prod_ingress([ingress("example.com", paths=paths)]) == []) is ok
+
+
+def test_argocd_ingress_health_override():
+    """Tunnel 방식은 Ingress에 외부 주소가 생기지 않아, 기본 판정이면 앱이 영원히 Progressing이다(2026-12-31 공개 직후 발견)"""
+    key = "resource.customizations.health.networking.k8s.io_Ingress"
+    cm = {"kind": "ConfigMap", "metadata": {"name": "argocd-cm"}, "data": {}}
+    assert any(key in e for e in cr.check_argocd([cm]))
+    cm["data"][key] = 'hs = {}\nhs.status = "Healthy"\nreturn hs\n'
+    assert not any(key in e for e in cr.check_argocd([cm]))
