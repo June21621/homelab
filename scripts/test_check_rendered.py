@@ -283,8 +283,9 @@ def public_doc(kind, name="x", **spec):
     return {"apiVersion": api, "kind": kind, "metadata": {"name": name}, "spec": spec}
 
 
-def ingress(*hosts, cls="traefik", name="portfolio"):
-    spec = {"rules": [{"host": h} if h is not None else {} for h in hosts]}
+def ingress(*hosts, cls="traefik", name="portfolio", paths=(("/", "Exact"),)):
+    http = {"paths": [{"path": p, "pathType": t} for p, t in paths]}
+    spec = {"rules": [({"host": h} if h is not None else {}) | {"http": http} for h in hosts]}
     if cls is not None:
         spec["ingressClassName"] = cls
     return public_doc("Ingress", name, **spec)
@@ -360,3 +361,144 @@ def test_prod_other_public_kinds_rejected(monkeypatch, doc):
 def test_prod_check_wired_into_app(monkeypatch):
     monkeypatch.setattr(cr, "PUBLIC_DOMAIN", None)
     assert any("Ingress" in e for e in cr.check_app([ingress("example.com")], chaos=False))
+
+
+# --- 7-7 cloudflared (7단계 설계 §3.6·§3.8) ---
+PRIVATE_RANGES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"]
+
+
+def cloudflared_docs():
+    """정상 배포. 각 테스트가 한 군데만 망가뜨린다"""
+    return [
+        {"kind": "Namespace", "metadata": {"name": "cloudflared"}},
+        {"kind": "Deployment", "metadata": {"name": "cloudflared"}, "spec": {
+            "strategy": {"rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}},
+            "template": {"spec": {
+                "automountServiceAccountToken": False,
+                "securityContext": {"runAsNonRoot": True},
+                "containers": [{"name": "cloudflared", "resources": RES,
+                                "image": "cloudflare/cloudflared:2026.12.0@sha256:" + "a" * 64,
+                                "securityContext": {"readOnlyRootFilesystem": True}}]}}}},
+        {"kind": "Service", "metadata": {"name": "cloudflared-metrics"}, "spec": {"type": "ClusterIP"}},
+        {"kind": "NetworkPolicy", "metadata": {"name": "cloudflared"}, "spec": {
+            "podSelector": {}, "policyTypes": ["Ingress", "Egress"],
+            "egress": [
+                {"to": [{"namespaceSelector": {}, "podSelector": {}}], "ports": [{"port": 8000}]},
+                {"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": list(PRIVATE_RANGES)}}], "ports": [{"port": 7844}]},
+            ]}},
+    ]
+
+
+def by_kind(docs, kind):
+    return next(d for d in docs if d["kind"] == kind)
+
+
+def test_cloudflared_good_passes():
+    assert cr.check_cloudflared(cloudflared_docs()) == []
+
+
+def _container(docs):
+    return by_kind(docs, "Deployment")["spec"]["template"]["spec"]["containers"][0]
+
+
+CLOUDFLARED_BREAKS = {
+    "limits 없음": (lambda d: _container(d).pop("resources"), "limits.memory"),
+    "공개 리소스": (lambda d: d.append(public_doc("Ingress")), "공개 리소스"),
+    "NetworkPolicy 없음": (lambda d: d.remove(by_kind(d, "NetworkPolicy")), "NetworkPolicy"),
+    "root 실행": (lambda d: by_kind(d, "Deployment")["spec"]["template"]["spec"].pop("securityContext"), "runAsNonRoot"),
+    "쓰기 가능한 루트": (lambda d: _container(d).pop("securityContext"), "readOnlyRootFilesystem"),
+    "digest 없음": (lambda d: _container(d).update(image="cloudflare/cloudflared:2026.12.0"), "digest"),
+    "latest 태그": (lambda d: _container(d).update(image="cloudflare/cloudflared:latest@sha256:" + "a" * 64), "digest"),
+    "maxUnavailable": (lambda d: by_kind(d, "Deployment")["spec"].pop("strategy"), "maxUnavailable"),
+    "API 토큰 마운트": (lambda d: by_kind(d, "Deployment")["spec"]["template"]["spec"].pop("automountServiceAccountToken"), "automount"),
+    "Namespace 없음": (lambda d: d.remove(by_kind(d, "Namespace")), "Namespace"),
+}
+
+
+@pytest.mark.parametrize("name", CLOUDFLARED_BREAKS)
+def test_cloudflared_checks(name):
+    breaker, expected = CLOUDFLARED_BREAKS[name]
+    docs = cloudflared_docs()
+    breaker(docs)
+    errors = cr.check_cloudflared(docs)
+    assert any(expected in e for e in errors), errors
+
+
+# Tunnel 규칙은 Cloudflare 쪽에 있어 Git 검사를 건너뛰고 바뀔 수 있다. NetworkPolicy가 두 번째 벽이다
+POLICY_BREAKS = {
+    "일부 파드만": lambda s: s.update(podSelector={"matchLabels": {"app": "other"}}),
+    "Egress 제한 없음": lambda s: s.update(policyTypes=["Ingress"]),
+    "Ingress 제한 없음": lambda s: s.update(policyTypes=["Egress"]),
+    "대상 없는 egress": lambda s: s["egress"].append({"ports": [{"port": 443}]}),
+    "포트 없는 egress": lambda s: s["egress"][0].pop("ports"),
+    "사설 대역 허용": lambda s: s["egress"][1]["to"][0]["ipBlock"].update({"except": PRIVATE_RANGES[:2]}),
+    "사설 대역 직접 허용": lambda s: s["egress"][1]["to"][0].update(ipBlock={"cidr": "192.168.35.0/24"}),
+}
+
+
+@pytest.mark.parametrize("name", POLICY_BREAKS)
+def test_cloudflared_policy_checks(name):
+    docs = cloudflared_docs()
+    POLICY_BREAKS[name](by_kind(docs, "NetworkPolicy")["spec"])
+    errors = cr.check_cloudflared(docs)
+    assert any("NetworkPolicy" in e for e in errors), errors
+
+
+def test_public_domain_matches_terraform():
+    """검사기의 도메인과 Cloudflare 모듈의 도메인이 어긋나면 엉뚱한 Host가 허용된다"""
+    tf = (Path(__file__).parent.parent / "terraform/cloudflare/variables.tf").read_text(encoding="utf-8")
+    assert f'default     = "{cr.PUBLIC_DOMAIN}"' in tf
+
+
+# 공개하는 앱이 뚫려도 파드 안에서 ArgoCD·kube API·집 안 기기로 못 넘어가게 (7-7)
+def traefik_peer(pod_selector):
+    return {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}}, "podSelector": pod_selector}
+
+
+def app_policy(**over):
+    spec = {"podSelector": {}, "policyTypes": ["Ingress", "Egress"],
+            "ingress": [{"from": [traefik_peer({"matchLabels": {"app.kubernetes.io/name": "traefik"}})],
+                         "ports": [{"port": 8000}]}]}
+    spec.update(over)
+    return {"kind": "NetworkPolicy", "metadata": {"name": "portfolio"}, "spec": spec}
+
+
+@pytest.mark.parametrize("chaos", [False, True], ids=["prod", "lab"])
+def test_app_needs_isolation_policy(chaos):
+    assert any("NetworkPolicy" in e for e in cr.check_app([], chaos=chaos))
+    assert not any("NetworkPolicy" in e for e in cr.check_app([app_policy()], chaos=chaos))
+
+
+@pytest.mark.parametrize("over", [
+    {"ingress": [{"ports": [{"port": 8000}]}]},
+    {"egress": [{}]},
+    {"policyTypes": ["Ingress"]},
+], ids=["아무나 들어옴", "어디로든 나감", "나가는 제한 없음"])
+def test_app_policy_must_restrict(over):
+    assert any("NetworkPolicy" in e for e in cr.check_app([app_policy(**over)], chaos=False))
+
+
+@pytest.mark.parametrize("selector,ok", [
+    ({"matchLabels": {"app.kubernetes.io/name": "traefik"}}, True),
+    ({"matchExpressions": [{"key": "app.kubernetes.io/name", "operator": "In", "values": ["traefik"]}]}, True),
+    ({"matchLabels": {"app.kubernetes.io/name": "portfolio"}}, False),
+], ids=["라벨", "식", "라벨이 앱 이름으로 바뀜"])
+def test_app_policy_lets_traefik_in(selector, ok):
+    """kustomize labels(includeSelectors)가 출처의 matchLabels까지 앱 이름으로 덮어써 Traefik이 막힌다(2026-12-31 병합 전 발견)"""
+    docs = [app_policy(ingress=[{"from": [traefik_peer(selector)], "ports": [{"port": 8000}]}])]
+    assert any("Traefik" in e for e in cr.check_app(docs, chaos=False)) is not ok
+
+
+@pytest.mark.parametrize("paths,ok", [
+    ([("/", "Exact")], True),
+    ([("/", "Exact"), ("/assets", "Prefix")], True),
+    ([("/", "Prefix")], False),
+    ([("/", "Exact"), ("/", "Prefix")], False),
+    ([("/", "ImplementationSpecific")], False),
+    ([(None, "Prefix")], False),
+    ([], False),
+], ids=["첫 화면만", "첫 화면+자산 폴더", "전부", "섞어서 전부", "해석이 컨트롤러 마음대로", "경로 없음", "규칙에 경로 없음"])
+def test_prod_ingress_opens_listed_paths_only(monkeypatch, paths, ok):
+    """앱의 모든 주소가 아니라 화면에 필요한 주소만 연다(사용자 2026-12-31). /version·/healthz 등은 밖에서 404"""
+    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    assert (cr.check_prod_ingress([ingress("example.com", paths=paths)]) == []) is ok

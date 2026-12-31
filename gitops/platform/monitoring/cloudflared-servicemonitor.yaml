@@ -1,0 +1,14 @@
+# cloudflared 지표 수집(연결 수 등). 수집 설정은 monitoring 앱에 모은다 (ADR 0010)
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: cloudflared
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames: [cloudflared]
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cloudflared
+  endpoints:
+    - port: metrics

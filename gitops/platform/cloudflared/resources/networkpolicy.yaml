@@ -1,0 +1,53 @@
+# Tunnel 규칙은 Cloudflare 쪽에 있다. 계정이나 API 토큰이 털리면 규칙이 argocd-server·kube API·kubelet으로 바뀔 수 있고,
+# 그 변경은 Git 검사를 거치지 않는다. 그래서 cloudflared가 갈 수 있는 곳을 클러스터 안에서 한 번 더 막는다 (설계 §3.6)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cloudflared
+spec:
+  podSelector: {} # 이 네임스페이스의 모든 파드
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Prometheus 지표 수집만. 방문자 요청은 cloudflared가 연 바깥 연결로 들어와 여기 해당하지 않는다
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - {protocol: TCP, port: 2000}
+  egress:
+    # 클러스터 DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # Traefik의 web(컨테이너 포트 8000, Service 80). 대시보드·ping이 있는 8080은 열지 않는다
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - {protocol: TCP, port: 8000}
+    # Cloudflare 엣지: 7844(QUIC·HTTP2), 443(API). 사설 대역은 빼서 파드·서비스·LAN(노드 주소)·Tailscale로는 못 간다
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+      ports:
+        - {protocol: UDP, port: 7844}
+        - {protocol: TCP, port: 7844}
+        - {protocol: TCP, port: 443}

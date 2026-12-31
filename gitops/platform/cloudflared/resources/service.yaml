@@ -1,0 +1,14 @@
+# Prometheus 수집용(monitoring 앱의 cloudflared-servicemonitor.yaml). 방문자 요청은 이 Service로 오지 않는다
+apiVersion: v1
+kind: Service
+metadata:
+  name: cloudflared-metrics
+  labels:
+    app.kubernetes.io/name: cloudflared
+spec:
+  selector:
+    app.kubernetes.io/name: cloudflared
+  ports:
+    - name: metrics
+      port: 2000
+      targetPort: metrics

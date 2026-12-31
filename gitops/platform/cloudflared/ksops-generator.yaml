@@ -1,0 +1,12 @@
+# KSOPS generator: secrets.sops.yaml(Tunnel 토큰, 값만 암호화)을 풀어 Kustomize에 넘긴다.
+# 만들기·바꾸기: make cloudflared-secret (Terraform 출력 → SOPS, 화면에 찍지 않음)
+apiVersion: viaduct.ai/v1
+kind: ksops
+metadata:
+  name: cloudflared-secrets
+  annotations:
+    config.kubernetes.io/function: |
+      exec:
+        path: ksops
+files:
+  - ./secrets.sops.yaml

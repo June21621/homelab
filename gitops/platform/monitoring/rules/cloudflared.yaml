@@ -1,0 +1,19 @@
+# 공개 사이트로 들어오는 유일한 길(Cloudflare Tunnel)이 끊겼는지 (7단계 설계 §3.8)
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cloudflared
+  namespace: monitoring
+spec:
+  groups:
+    - name: homelab.cloudflared
+      rules:
+        - alert: CloudflaredTunnelDown
+          # max: 업데이트 중에는 새 파드(0)와 옛 파드(4)가 함께 있다. absent: 파드가 없으면 지표도 없다
+          expr: max(cloudflared_tunnel_ha_connections) < 1 or absent(cloudflared_tunnel_ha_connections)
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: Cloudflare Tunnel 연결이 5분 넘게 없음 (공개 사이트 접속 불가)
+            description: "cloudflared 파드 상태와 로그를 본다: kubectl -n cloudflared get pods, logs deploy/cloudflared. 토큰(Secret)·집 인터넷·Cloudflare 장애 순으로 확인한다."
