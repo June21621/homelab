@@ -396,6 +396,13 @@ def check_alertmanager(cfg):
         for key, want in WATCHDOG_TIMING.items():
             if r.get(key) != want:
                 errors.append(f"Watchdog route: {key}는 {want} (지금 {r.get(key)})")
+    inhibits = [(" ".join(r.get("source_matchers") or []).replace('"', "").replace(" ", ""),
+                 " ".join(r.get("target_matchers") or []).replace('"', "").replace(" ", ""), r.get("equal"))
+                for r in cfg.get("inhibit_rules") or []]
+    if ("alertname=AlertmanagerDiscordFailing", "alertname=Watchdog", None) not in inhibits:
+        errors.append("inhibit_rules: AlertmanagerDiscordFailing이 Watchdog을 멈추는 규칙 없음(equal 없이) — Discord 고장을 이메일로 못 알림")
+    if not any(s == "severity=critical" and t == "severity=~warning|info" for s, t, _ in inhibits):
+        errors.append("inhibit_rules: 차트 기본 규칙(critical이 같은 warning을 누름)이 빠짐")
     return errors
 
 

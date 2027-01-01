@@ -127,6 +127,21 @@ alertmanager:
         - receiver: discord
           matchers:
             - severity =~ "warning|critical"
+    # 이 목록을 적으면 차트 기본 목록이 통째로 바뀐다. 처음 네 개는 차트 기본값 그대로
+    inhibit_rules:
+      - source_matchers: ["severity = critical"]
+        target_matchers: ["severity =~ warning|info"]
+        equal: [namespace, alertname]
+      - source_matchers: ["severity = warning"]
+        target_matchers: ["severity = info"]
+        equal: [namespace, alertname]
+      - source_matchers: ["alertname = InfoInhibitor"]
+        target_matchers: ["severity = info"]
+        equal: [namespace]
+      - target_matchers: ["alertname = InfoInhibitor"]
+      # Discord가 계속 실패하면 그 알림도 Discord로는 오지 못한다. Watchdog 핑을 멈춰 healthchecks.io가 이메일을 보내게 한다
+      - source_matchers: ["alertname = AlertmanagerDiscordFailing"]
+        target_matchers: ["alertname = Watchdog"]
     receivers:
       - name: "null"
       - name: discord
@@ -209,6 +224,7 @@ kube-state-metrics:
             labelsFromPath:
               name: [metadata, name]
               location: [spec, location]
+              ready: [status, readyToUse]  # 업로드에 실패한 기록은 false
             metrics:
               - name: etcdsnapshotfile_created_timestamp_seconds
                 help: etcd 스냅샷 생성 시각(유닉스 초)

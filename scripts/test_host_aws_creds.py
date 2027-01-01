@@ -8,6 +8,8 @@ etcd S3 스냅샷·복원은 장기 키(homelab-k3s-backup) 대신 SSM 하이브
 사용: uv run --script scripts/test_host_aws_creds.py
 """
 
+import configparser
+import subprocess
 import sys
 from pathlib import Path
 
@@ -42,6 +44,58 @@ def test_restore_points_to_ssm_credentials():
     tasks = yaml.safe_load((ANSIBLE / "etcd-restore.yml").read_text(encoding="utf-8"))[0]["tasks"]
     reset = next(t for t in tasks if "--cluster-reset" in str(t.get("ansible.builtin.command", "")))
     assert (reset.get("environment") or {}).get("AWS_SHARED_CREDENTIALS_FILE") == CREDS_FILE
+
+
+ROLE = ANSIBLE / "roles/aws_observability"
+
+
+def role_tasks():
+    return yaml.safe_load((ROLE / "tasks/main.yml").read_text(encoding="utf-8"))
+
+
+def test_role_works_on_fresh_os():
+    """blockinfile은 파일이 없으면 지울 것이 없어도 실패한다. 새 OS에는 /root/.aws/config가 없다"""
+    for t in role_tasks():
+        block = t.get("ansible.builtin.blockinfile")
+        assert not (block and block["path"].startswith("/root/.aws/")), t["name"]
+
+
+def test_cwagent_running_after_config_applied():
+    """설정 적용(핸들러)을 먼저 끝내고 에이전트가 켜져 있는지 확인한다. 꺼진 채 성공으로 끝나지 않게"""
+    tasks = role_tasks()
+    start = next(i for i, t in enumerate(tasks)
+                 if (t.get("ansible.builtin.systemd_service") or {}).get("name") == "amazon-cloudwatch-agent.service")
+    assert tasks[start]["ansible.builtin.systemd_service"].get("state") == "started"
+    assert tasks[start - 1].get("ansible.builtin.meta") == "flush_handlers"
+
+
+def test_unapplied_config_is_retried():
+    """적용이 중간에 실패하면 파일은 그대로라 알림(notify)이 다시 오지 않는다 → 적용 기록과 비교해 다시 적용"""
+    checks = [t for t in role_tasks() if "applied.sha256" in str(t.get("ansible.builtin.command", ""))]
+    assert checks and checks[0]["notify"] == "CloudWatch Agent 설정 적용"
+    handlers = yaml.safe_load((ROLE / "handlers/main.yml").read_text(encoding="utf-8"))
+    apply = next(h for h in handlers if h["name"] == "CloudWatch Agent 설정 적용")
+    assert "applied.sha256" in apply.get("ansible.builtin.shell", "")
+
+
+@pytest.mark.parametrize("script,code,restarted", [
+    ("echo changed", 0, True), ("true", 0, False), ("echo 고장 >&2; exit 1", 1, False)])
+def test_creds_service_reports_copy_failure(tmp_path, script, code, restarted):
+    """복사가 실패하면 서비스도 실패로 남아야 systemctl에서 원인이 보인다"""
+    unit = configparser.ConfigParser(interpolation=None)
+    unit.optionxform = str
+    unit.read(ROLE / "files/homelab-cwagent-creds.service", encoding="utf-8")
+    line = unit["Service"]["ExecStart"]
+    body = line.split("-c '", 1)[1].rsplit("'", 1)[0].replace("$$", "$")  # systemd에서 $$ = $
+    copy, systemctl = tmp_path / "copy", tmp_path / "systemctl"
+    copy.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+    systemctl.write_text(f"#!/bin/sh\ntouch {tmp_path}/restarted\n")
+    copy.chmod(0o755)
+    systemctl.chmod(0o755)
+    body = body.replace("/usr/local/sbin/homelab-cwagent-creds", str(copy))
+    done = subprocess.run(["/bin/sh", "-c", body], env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, capture_output=True)
+    assert done.returncode == code
+    assert (tmp_path / "restarted").exists() == restarted
 
 
 if __name__ == "__main__":

@@ -36,7 +36,7 @@ tests:
           - exp_labels: { severity: warning, integration: discord, reason: other }
             exp_annotations:
               summary: "Discord 알림 전송이 15분 넘게 대부분 실패 (other)"
-              description: 웹훅 URL(Secret)·Discord 장애·네트워크를 확인한다. 이 알림도 Discord로 가므로 복구된 뒤에야 보일 수 있다. 노드 전체가 끊기면 healthchecks.io·CloudWatch가 이메일로 알린다.
+              description: 웹훅 URL(Secret)·Discord 장애·네트워크를 확인한다. 이 알림도 Discord로 가므로 복구된 뒤에야 보일 수 있다. 대신 Watchdog 핑을 멈춰 healthchecks.io가 이메일(homelab-watchdog DOWN)을 보낸다.
 
   - name: healthchecks 핑(webhook)은 계속 실패해도 조용 — healthchecks.io가 15분 끊김을 이메일로 알린다
     interval: 1m

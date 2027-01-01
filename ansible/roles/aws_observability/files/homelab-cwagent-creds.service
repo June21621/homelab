@@ -6,4 +6,5 @@ After=amazon-ssm-agent.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'if [ "$(/usr/local/sbin/homelab-cwagent-creds /root/.aws/credentials /var/lib/homelab-cwagent/credentials)" = changed ]; then systemctl try-restart amazon-cloudwatch-agent.service; fi'
+# 복사가 실패하면 서비스도 실패로 남긴다(systemctl status로 보임). $$는 systemd에서 $ 한 글자
+ExecStart=/bin/sh -c 'out="$(/usr/local/sbin/homelab-cwagent-creds /root/.aws/credentials /var/lib/homelab-cwagent/credentials)" || exit 1; if [ "$$out" = changed ]; then systemctl try-restart amazon-cloudwatch-agent.service; fi'

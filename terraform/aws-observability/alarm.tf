@@ -13,7 +13,7 @@ resource "aws_sns_topic_subscription" "email" {
 
 resource "aws_cloudwatch_metric_alarm" "heartbeat" {
   alarm_name        = "homelab-heartbeat"
-  alarm_description = "미니 PC 호스트 지표가 3분째 안 옴 (전원·커널·네트워크). 클러스터만 죽은 경우는 healthchecks.io가 알린다"
+  alarm_description = "미니 PC 호스트 지표가 3분째 안 옴 (전원·커널·네트워크, 또는 SSM·CloudWatch Agent 정지). 클러스터만 죽은 경우는 healthchecks.io가 알린다"
 
   namespace   = "CWAgent"
   metric_name = "mem_used_percent"

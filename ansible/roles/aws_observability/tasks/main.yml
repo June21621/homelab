@@ -148,13 +148,6 @@
     mode: "0640"
   notify: CloudWatch Agent 설정 적용
 
-# 위 이유로 쓰이지 않는 옛 블록을 지운다 (SSM Agent의 /root/.aws/config는 그대로)
-- name: 옛 리전 블록 제거 (/root/.aws/config)
-  ansible.builtin.blockinfile:
-    path: /root/.aws/config
-    marker: "# {mark} homelab aws_observability"
-    state: absent
-
 - name: CloudWatch Agent 공통 설정 (자격 증명 파일 경로)
   ansible.builtin.copy:
     src: common-config.toml
@@ -172,16 +165,40 @@
   when: not ansible_check_mode
   notify: CloudWatch Agent 설정 적용
 
-- name: 자격 증명 복사 한 번 실행 (등록 직후 첫 자격 증명)
+# 등록 직후에는 SSM Agent가 첫 자격 증명을 쓰기까지 잠깐 걸린다. k3s(다음 역할)의 백업도 이 파일을 쓴다
+- name: SSM 임시 자격 증명이 생길 때까지 기다리기
+  ansible.builtin.wait_for:
+    path: /root/.aws/credentials
+    timeout: 120
+    msg: "SSM 임시 자격 증명이 2분 안에 생기지 않음. 미니 PC에서 journalctl -u amazon-ssm-agent 확인"
+  when: not ansible_check_mode
+
+- name: 자격 증명 복사 한 번 실행
   ansible.builtin.systemd_service:
     name: homelab-cwagent-creds.service
     state: started
+  register: aws_observability_creds_copy
+  until: aws_observability_creds_copy is succeeded  # SSM Agent가 파일을 쓰는 도중이면 다시
+  retries: 6
+  delay: 5
   changed_when: false
-  failed_when: false  # SSM Agent가 첫 자격 증명을 쓰기 전이면 타이머가 따라잡는다
   when: not ansible_check_mode
+
+# 적용(핸들러)이 중간에 실패하면 다음 실행에서는 파일이 그대로라 알림이 오지 않는다 → 마지막으로 적용한 내용과 비교
+- name: CloudWatch Agent 설정이 적용됐는지 확인 (아니면 다시 적용)
+  ansible.builtin.command: sha256sum --status -c /var/lib/homelab-cwagent/applied.sha256
+  register: aws_observability_applied
+  changed_when: aws_observability_applied.rc != 0
+  failed_when: false
+  when: not ansible_check_mode
+  notify: CloudWatch Agent 설정 적용
+
+- name: CloudWatch Agent 설정을 바로 적용
+  ansible.builtin.meta: flush_handlers
 
 - name: CloudWatch Agent 켜기
   ansible.builtin.systemd_service:
     name: amazon-cloudwatch-agent.service
     enabled: true
+    state: started
   when: not ansible_check_mode

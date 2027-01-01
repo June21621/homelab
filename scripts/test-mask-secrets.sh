@@ -7,9 +7,9 @@ fails=0
 
 masked() { printf '%s\n' "$1" | bash "${MASK}"; }
 
-# -replace plan에서 AWS provider가 옛 코드를 평문으로 보여 준다 (2026-11-29 실제 출력 모양)
+# -replace plan에서 AWS provider가 옛 코드를 평문으로 보여 준다 (모양만 실제와 같고 값은 가짜)
 hides_replaced_code() {
-  [[ "$(masked '      ~ activation_code    = "dyD8uleiTVJwk1lj08EU" -> (known after apply)')" == \
+  [[ "$(masked '      ~ activation_code    = "FAKEFAKEFAKEFAKEFAKE" -> (known after apply)')" == \
     '      ~ activation_code    = "(숨김)" -> (known after apply)' ]]
 }
 

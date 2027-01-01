@@ -1,4 +1,4 @@
-# 미니 PC가 SSM 하이브리드 등록 뒤 쓰는 역할. SSM Agent가 이 역할의 임시 자격 증명을 1시간마다 갱신한다 (설계 §3.2)
+# 미니 PC가 SSM 하이브리드 등록 뒤 쓰는 역할. SSM Agent가 이 역할의 임시 자격 증명을 약 30분마다 갱신한다 (설계 §3.2)
 resource "aws_iam_role" "ssm_hybrid" {
   name = "homelab-ssm-hybrid"
 
