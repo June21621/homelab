@@ -5,7 +5,9 @@ set -euo pipefail
 
 KUBECONFIG="${KUBECONFIG:-${HOME}/.kube/homelab.yaml}"
 export KUBECONFIG
-TS_IP="${TS_IP:-100.124.153.34}"
+# 주소는 Ansible 설정 한 곳에만 적는다
+TS_IP="${TS_IP:-$(awk '$1 == "tailscale_ip:" { print $2 }' "$(dirname "$0")/../ansible/inventory/host_vars/homelab/main.yml")}"
+[[ -n "${TS_IP}" ]] || { echo "host_vars에서 tailscale_ip를 읽지 못함" >&2; exit 1; }
 LAN_IP="${LAN_IP:-192.168.35.235}"
 K3S_VERSION="${K3S_VERSION:-v1.36.5+k3s1}"
 

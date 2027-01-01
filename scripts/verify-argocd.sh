@@ -189,6 +189,8 @@ static_checks() {
   check "SSM 자격 증명 복사: 세 키만, 0640, 불완전하면 기존 유지" bash scripts/test-cwagent-creds.sh
   check "aws-register.sh: Online이면 그대로, 조회 실패면 멈춤, 옛 등록 정리" bash scripts/test-aws-register.sh
   check "Terraform 출력에서 SSM 활성화 코드 가리기" bash scripts/test-mask-secrets.sh
+  check "미니 PC 주소: 한 곳에만 적고, 다르면 k3s 전에 멈춤" uv run --quiet --script scripts/test_host_address.py
+  check "verify-k3s.sh 테스트" bash scripts/test-verify-k3s.sh
   check "호스트 AWS 자격 증명: k3s 설정에 키 없음, SSM 등록이 k3s보다 먼저, 백업·복원은 SSM 파일, 새 OS·재실행에서도 적용" uv run --quiet --script scripts/test_host_aws_creds.py
 }
 
