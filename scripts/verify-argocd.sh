@@ -173,8 +173,9 @@ static_checks() {
   check "AWS 권한 세트·경계: 명령 통로 없음, 역할은 경계 필수, PassRole은 SSM만" uv run --quiet --script scripts/test_aws_policy.py
   check "CloudWatch Agent 설정: 지표 7개, 차원 host=homelab, cwagent로 실행, 로그 없음" uv run --quiet --script scripts/test_cwagent_config.py
   check "SSM 자격 증명 복사: 세 키만, 0640, 불완전하면 기존 유지" bash scripts/test-cwagent-creds.sh
+  check "aws-register.sh: Online이면 그대로, 조회 실패면 멈춤, 옛 등록 정리" bash scripts/test-aws-register.sh
   check "Terraform 출력에서 SSM 활성화 코드 가리기" bash scripts/test-mask-secrets.sh
-  check "호스트 AWS 자격 증명: k3s 설정에 키 없음, SSM 등록이 k3s보다 먼저, 백업·복원은 SSM 파일" uv run --quiet --script scripts/test_host_aws_creds.py
+  check "호스트 AWS 자격 증명: k3s 설정에 키 없음, SSM 등록이 k3s보다 먼저, 백업·복원은 SSM 파일, 새 OS·재실행에서도 적용" uv run --quiet --script scripts/test_host_aws_creds.py
 }
 
 APPS=""

@@ -16,6 +16,7 @@ shift 2
 case "${module}" in github | aws-observability | cloudflare | tailscale) ;; *) usage ;; esac
 [[ "${cmd}" == "plan" || "${cmd}" == "apply" ]] || usage
 
+mask="$(cd "$(dirname "$0")" && pwd)/mask-secrets.sh"
 # TF_ROOT는 테스트용(가짜 모듈 폴더). 평소에는 repo의 terraform/
 cd "${TF_ROOT:-$(dirname "$0")/../terraform}/${module}"
 
@@ -47,4 +48,10 @@ case "${module}" in
 esac
 
 terraform init -input=false >/dev/null
-terraform "${cmd}" "$@"
+# AWS provider는 옛 SSM 활성화 코드를 평문으로 보여 줄 수 있어 가린다. 물어보는 apply는 그대로 둔다
+# (줄이 끝나지 않은 질문이 필터에 걸려 보이지 않는다. 활성화를 바꾸는 apply는 aws-register.sh만 하고, -auto-approve를 쓴다)
+if [[ "${module}" == aws-observability && ("${cmd}" == plan || " $* " == *" -auto-approve "*) ]]; then
+  terraform "${cmd}" "$@" | bash "${mask}"
+else
+  terraform "${cmd}" "$@"
+fi

@@ -44,6 +44,11 @@ def am_config(**over):
             {"name": "discord", "discord_configs": [{"webhook_url_file": DISCORD_FILE, "send_resolved": True}]},
             {"name": "healthchecks", "webhook_configs": [{"url_file": HC_FILE, "send_resolved": False}]},
         ],
+        "inhibit_rules": [
+            {"source_matchers": ["severity = critical"], "target_matchers": ["severity =~ warning|info"],
+             "equal": ["namespace", "alertname"]},
+            {"source_matchers": ["alertname = AlertmanagerDiscordFailing"], "target_matchers": ["alertname = Watchdog"]},
+        ],
     }
     cfg.update(over)
     return cfg
@@ -173,6 +178,27 @@ def test_alertmanager_urls_only_from_files(receiver):
     cfg["receivers"] = [r for r in cfg["receivers"] if r["name"] != receiver["name"]] + [receiver]
     errors = cr.check_monitoring(good_docs(cfg))
     assert errors, "URL 리터럴이나 잘못된 파일 경로를 통과시킴"
+
+
+def test_discord_failure_stops_watchdog():
+    """Discord가 막히면 그 사실도 Discord로는 못 알린다 → Watchdog 핑을 멈춰 healthchecks.io가 이메일을 보내게 한다"""
+    cfg = am_config()
+    cfg["inhibit_rules"] = cfg["inhibit_rules"][:1]
+    assert any("Watchdog" in e for e in cr.check_monitoring(good_docs(cfg)))
+
+
+def test_watchdog_inhibit_has_no_equal():
+    """equal에 라벨을 적으면 두 알림의 값이 달라(namespace 등) 핑이 멈추지 않는다"""
+    cfg = am_config()
+    cfg["inhibit_rules"][1]["equal"] = ["namespace"]
+    assert any("Watchdog" in e for e in cr.check_monitoring(good_docs(cfg)))
+
+
+def test_default_inhibit_rules_kept():
+    """inhibit_rules를 적으면 차트 기본 목록이 통째로 바뀐다 → critical이 같은 warning을 눌러 주는 규칙을 다시 적어야 한다"""
+    cfg = am_config()
+    cfg["inhibit_rules"] = cfg["inhibit_rules"][1:]
+    assert any("critical" in e for e in cr.check_monitoring(good_docs(cfg)))
 
 
 def test_alertmanager_config_missing():

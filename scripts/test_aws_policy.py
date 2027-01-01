@@ -92,9 +92,9 @@ def test_no_wildcard_actions(perm):
 
 
 def test_boundary_has_no_command_channel(boundary):
-    """관리형 정책으로 물러나도 경계가 Run Command·세션 통로를 막는다(경계를 바꾸려면 CloudShell에서 사람이)"""
+    """관리형 정책으로 물러나도 경계가 Run Command·세션·State Manager(GetDocument로 작업을 받음) 통로를 막는다(경계를 바꾸려면 CloudShell에서 사람이)"""
     for a in all_actions(boundary):
-        assert not a.startswith(("ec2messages:", "ssmmessages:", "ssm:GetParameter", "iam:")), a
+        assert not a.startswith(("ec2messages:", "ssmmessages:", "ssm:GetParameter", "ssm:GetDocument", "iam:")), a
         assert a != "*" and not a.endswith(":*"), a
 
 

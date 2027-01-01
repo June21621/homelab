@@ -12,8 +12,9 @@ spec:
       rules:
         - alert: EtcdS3SnapshotStale
           # 정기 스냅샷은 6시간마다. 마지막 S3 스냅샷이 7시간을 넘으면 바로 울린다(시각 비교라 잠깐 끊겨도 오탐 없음)
+          # ready: k3s는 업로드에 실패해도 기록(readyToUse=false, 시각은 현재)을 만든다. 성공한 것만 센다
           expr: |
-            (time() - max(kube_customresource_etcdsnapshotfile_created_timestamp_seconds{location=~"s3://.*"})) > 7 * 3600
+            (time() - max(kube_customresource_etcdsnapshotfile_created_timestamp_seconds{location=~"s3://.*",ready="true"})) > 7 * 3600
           labels:
             severity: critical
           annotations:
@@ -23,9 +24,10 @@ spec:
               확인: kubectl get etcdsnapshotfiles.k3s.cattle.io, 미니 PC의 journalctl -u k3s | grep -i s3
         - alert: EtcdS3SnapshotMetricMissing
           # S3 스냅샷 지표가 아예 없음(KSM 설정·RBAC 고장, 또는 S3 스냅샷이 하나도 없음).
+          # ready는 =~로: absent()는 = 조건을 알림 라벨로 붙인다
           # KSM·Prometheus가 재시작하면 지표가 1~2분 빌 수 있어, 10분 계속될 때만 울린다(6단계 최종 리뷰)
           expr: |
-            absent(kube_customresource_etcdsnapshotfile_created_timestamp_seconds{location=~"s3://.*"})
+            absent(kube_customresource_etcdsnapshotfile_created_timestamp_seconds{location=~"s3://.*",ready=~"true"})
           for: 10m
           labels:
             severity: critical

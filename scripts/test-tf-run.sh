@@ -12,6 +12,9 @@ fails=0
 cat >"${STUB}/terraform" <<EOF
 #!/usr/bin/env bash
 echo "\$(basename "\${PWD}") \$*" >>"${LOG}"
+[[ "\$1" == init ]] && exit 0
+echo '  ~ activation_code = "FAKECODE" -> (known after apply)'
+[[ ! -e "${STUB}/tf-fails" ]]
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' >"${STUB}/aws"
 chmod +x "${STUB}/terraform" "${STUB}/aws"
@@ -48,8 +51,26 @@ github_still_works() {
   run github apply && grep -qx 'github apply' "${LOG}"
 }
 
+# AWS plan에는 옛 활성화 코드가 평문으로 나올 수 있다. 가리더라도 terraform의 실패는 그대로 실패여야 한다
+aws_out() { PATH="${STUB}:${PATH}" TF_ROOT="${STUB}/tf" bash "${RUN}" aws-observability "$@" </dev/null 2>&1; }
+hides_activation_code() {
+  local args out
+  for args in "plan" "apply -auto-approve"; do
+    # shellcheck disable=SC2086  # 인자를 나눠서 넘긴다
+    out="$(aws_out ${args})" || return 1
+    [[ "${out}" == *"(숨김)"* && "${out}" != *FAKECODE* ]] || return 1
+  done
+}
+hiding_keeps_failure() {
+  local rc=0
+  touch "${STUB}/tf-fails"
+  aws_out plan >/dev/null || rc=$?
+  rm -f "${STUB}/tf-fails"
+  ((rc != 0))
+}
+
 for t in rejects_unknown_module rejects_unknown_command rejects_missing_arguments \
-  runs_in_module_folder passes_extra_arguments github_still_works; do
+  runs_in_module_folder passes_extra_arguments github_still_works hides_activation_code hiding_keeps_failure; do
   if (${t}); then echo "PASS  ${t}"; else echo "FAIL  ${t}"; fails=$((fails + 1)); fi
 done
 

@@ -6,7 +6,7 @@ tests:
   - name: S3 스냅샷이 6시간 59분 전이면 조용, 7시간 1분 전이면 critical
     interval: 1m
     input_series:
-      - series: 'kube_customresource_etcdsnapshotfile_created_timestamp_seconds{name="s3-etcd-snapshot-homelab-1",location="s3://june21621-homelab-k3s-backup/etcd/etcd-snapshot-homelab-1"}'
+      - series: 'kube_customresource_etcdsnapshotfile_created_timestamp_seconds{name="s3-etcd-snapshot-homelab-1",location="s3://june21621-homelab-k3s-backup/etcd/etcd-snapshot-homelab-1",ready="true"}'
         values: '0x430'
     alert_rule_test:
       - eval_time: 419m
@@ -51,7 +51,7 @@ tests:
   - name: 로컬 스냅샷만 있으면 critical (S3 업로드 증거가 아님)
     interval: 1m
     input_series:
-      - series: 'kube_customresource_etcdsnapshotfile_created_timestamp_seconds{name="local-etcd-snapshot-homelab-2",location="file:///var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-homelab-2"}'
+      - series: 'kube_customresource_etcdsnapshotfile_created_timestamp_seconds{name="local-etcd-snapshot-homelab-2",location="file:///var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-homelab-2",ready="true"}'
         values: '25000x430'
     alert_rule_test:
       - eval_time: 421m
@@ -67,9 +67,9 @@ tests:
   - name: 오래된 S3 스냅샷이 있어도 새 S3 스냅샷이 있으면 조용
     interval: 1m
     input_series:
-      - series: 'kube_customresource_etcdsnapshotfile_created_timestamp_seconds{name="s3-old",location="s3://b/etcd/old"}'
+      - series: 'kube_customresource_etcdsnapshotfile_created_timestamp_seconds{name="s3-old",location="s3://b/etcd/old",ready="true"}'
         values: '0x430'
-      - series: 'kube_customresource_etcdsnapshotfile_created_timestamp_seconds{name="s3-new",location="s3://b/etcd/new"}'
+      - series: 'kube_customresource_etcdsnapshotfile_created_timestamp_seconds{name="s3-new",location="s3://b/etcd/new",ready="true"}'
         values: '21600x430'
     alert_rule_test:
       - eval_time: 421m
@@ -78,3 +78,37 @@ tests:
       - eval_time: 421m
         alertname: EtcdS3SnapshotMetricMissing
         exp_alerts: []
+
+  - name: 업로드가 계속 실패하면 새 실패 기록(ready=false)이 생겨도 critical (k3s는 실패해도 기록을 만든다)
+    interval: 1m
+    input_series:
+      - series: 'kube_customresource_etcdsnapshotfile_created_timestamp_seconds{name="s3-good",location="s3://b/etcd/good",ready="true"}'
+        values: '0x430'
+      - series: 'kube_customresource_etcdsnapshotfile_created_timestamp_seconds{name="s3-failed",location="s3://b/etcd/failed",ready="false"}'
+        values: '21600x430'
+    alert_rule_test:
+      - eval_time: 421m
+        alertname: EtcdS3SnapshotStale
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: 마지막 etcd S3 스냅샷이 7시간 넘게 없음
+              description: >-
+                k3s 정기 스냅샷(6시간)이 S3에 올라가지 않았다.
+                확인: kubectl get etcdsnapshotfiles.k3s.cattle.io, 미니 PC의 journalctl -u k3s | grep -i s3
+
+  - name: 성공한 S3 스냅샷이 하나도 없고 실패 기록뿐이면 critical
+    interval: 1m
+    input_series:
+      - series: 'kube_customresource_etcdsnapshotfile_created_timestamp_seconds{name="s3-failed",location="s3://b/etcd/failed",ready="false"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: EtcdS3SnapshotMetricMissing
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: etcd S3 스냅샷 지표가 10분 넘게 없음
+              description: >-
+                S3 스냅샷이 하나도 없거나 kube-state-metrics가 ETCDSnapshotFile을 읽지 못한다(설정·RBAC 고장).
+                확인: kubectl get etcdsnapshotfiles.k3s.cattle.io, kube-state-metrics 파드 로그

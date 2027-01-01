@@ -84,9 +84,9 @@ run "aws" {
   # 명령 전달 통로(Run Command·세션)·Parameter Store·로그 쓰기를 주지 않는다 (설계 §3.2 보안 2)
   assert {
     condition = length([for a in flatten([for s in jsondecode(aws_iam_role_policy.ssm_hybrid.policy).Statement : s.Action]) :
-      a if anytrue([for p in ["ec2messages:", "ssmmessages:", "ssm:GetParameter", "logs:"] : startswith(a, p)])
+      a if anytrue([for p in ["ec2messages:", "ssmmessages:", "ssm:GetParameter", "ssm:GetDocument", "logs:"] : startswith(a, p)])
     ]) == 0
-    error_message = "role_policy_minimal: ec2messages·ssmmessages·GetParameter·logs 권한이 들어 있음"
+    error_message = "role_policy_minimal: ec2messages·ssmmessages·GetParameter·GetDocument·logs 권한이 들어 있음"
   }
   assert {
     condition = alltrue([for s in jsondecode(aws_iam_role_policy.ssm_hybrid.policy).Statement :
