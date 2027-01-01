@@ -197,6 +197,7 @@ Tunnel 규칙은 **한 줄**이다: "들어온 요청은 전부 `http://traefik.
 | ArgoCD·Grafana·Prometheus·Alertmanager | — | **공개 안 함** | — | 지금처럼 `make argocd-ui` 등 포트포워딩 |
 | Traefik 대시보드·k3s API·kubelet | — | 공개 안 함 | — | 대시보드 IngressRoute 없음을 검증 때 확인(알 수 없는 Host → 404) |
 
+- **(2026-12-31 변경) 공개 범위를 더 좁혔다** **[사용자]**: 밖에서 열리는 경로는 `/`와 `/assets`뿐이고 `/version`·`/healthz`·`/readyz`는 404. GET·HEAD가 아닌 요청은 Cloudflare가 막는다. portfolio 파드에도 NetworkPolicy를 둔다(ADR 0012)
 - **원칙: 이 클러스터에서 Ingress를 만드는 것 = 인터넷 공개** **[사용자]**. 와일드카드가 생기는 8단계부터는 Ingress의 Host만 맞으면 바로 공개된다
 - Tunnel → Traefik 구간은 노드 안 평문 HTTP. 집 밖으로 나가는 구간은 Tunnel이 암호화
 - **cloudflared NetworkPolicy는 필수** **[리뷰 반영]**: 들어오는 것 전부 거부, 나가는 것은 DNS·Traefik·Cloudflare(7844/tcp·udp, 443/tcp)만

@@ -15,3 +15,5 @@
 | [0008](0008-ksops-cluster-age-key.md) | 클러스터 시크릿은 KSOPS + 클러스터 전용 age 키 | 채택 |
 | [0009](0009-argocd-self-management.md) | ArgoCD는 Terraform으로 한 번 설치하고, 이후엔 자기 자신을 Git으로 관리 | 채택 |
 | [0010](0010-internal-external-observability.md) | 관측은 안(Prometheus)과 밖(CloudWatch)으로 나누고, Watchdog으로 감시자를 감시한다 | 채택 |
+| [0011](0011-ssm-hybrid-host-auth.md) | 미니 PC는 장기 키 대신 SSM 하이브리드 등록으로 AWS에 인증한다 | 채택 |
+| [0012](0012-cloudflare-tunnel-ingress-is-public.md) | 공개는 Cloudflare Tunnel로 하고, "Ingress를 만든다 = 인터넷에 공개한다"로 본다 | 채택 |

@@ -16,12 +16,12 @@ N100 미니 PC를 24시간 돌아가는 **서비스 배포용 GitOps k3s 클러�
 - 호스트명: `homelab`
 - 디스크: SATA SSD 512GB, LVM 루트 466G (ext4)
 - 네트워크: 유선 `enp3s0` 192.168.35.235 (DHCP, MAC 68:1d:ef:3f:d7:fe, metric 110), `enp1s0` 미사용
-  - Wi-Fi `wlp2s0`는 예비 경로(metric 600). 유선 RTL8168h에서 원인 미상 링크 끊김 이력 있음(2026-10-05)
+  - Wi-Fi `wlp2s0`는 예비 경로(metric 600). 유선 RTL8168h에서 링크 끊김 이력 있음(2026-10-05, 11-26, 12-09~10에 3번). 랜선 접촉 불량 의심, 새 랜선으로 교체(2026-12-11)
   - 관리 PC(Wi-Fi)에서 미니 PC LAN 주소로는 통신 불가(공유기 무선 격리 추정). 관리는 Tailscale로
-- Tailscale: 100.124.153.34, 기기 이름 `kjt-home-server`, `tag:server`(key expiry 꺼짐). Ansible `tailscale` 역할로 관리(1.102.4 고정)
-  - ACL(2026-10-18): member→tag:server는 tcp:22·6443·icmp만, member→self 전부. 기본 전부 허용 규칙 삭제
+- Tailscale: 100.124.153.34, 기기 이름 `kjt-home-server`, `tag:server`(key expiry 꺼짐). Ansible `tailscale` 역할로 관리(1.104.6 고정, 자체 자동 업데이트 끔)
+  - ACL: member→tag:server는 tcp:22·6443·icmp만, member→self 전부. Terraform `terraform/tailscale`로 관리(콘솔에서 고치지 않음)
 - k3s v1.36.5+k3s1 단일 노드 (2026-10-18 설치). kubeconfig는 관리 PC `~/.kube/homelab.yaml`
-- ArgoCD(argo-cd 차트 10.10.5) 자기 관리, 메모리 약 0.5GiB(controller limit 1Gi). 서비스: portfolio prod·lab
+- ArgoCD(argo-cd 차트 10.10.5) 자기 관리, 메모리 약 0.5GiB(controller limit 1Gi). 서비스: portfolio prod(https://june21621.dev 공개)·lab(비공개)
 - 모니터링: kube-prometheus-stack 92.17.0(앱 `monitoring`) 약 0.95GiB(Prometheus 평균 356Mi, 시계열 약 4.7만). 노드 전체 약 4.0GiB (2026-11-19)
 - 절전 차단됨 (sleep/suspend/hibernate target mask)
 
@@ -38,14 +38,14 @@ N100 미니 PC를 24시간 돌아가는 **서비스 배포용 GitOps k3s 클러�
 | 서비스 | 고정하지 않음(커넥티드카 등 필요할 때). 추가 = `gitops/apps/<이름>/` + 앱 repo에서 재사용 워크플로 호출 |
 | CI | GitHub Actions 호스티드 러너 → GHCR. 앱 repo의 Actions는 homelab에 이미지 태그 **PR만** 열고, 태그 줄만 바뀐 PR은 경로 검사 통과 시 자동 병합. 쓰기 자격 증명은 GitHub App(단기 토큰). 자동 병합 조건: 필수 검사 `tag-pr-guard`(main 쪽 코드로 실행)·`static-checks`, ruleset은 Terraform(`terraform/github/`), 우회 없음. App `june21621-tag-bump`(Workflows 권한 없음). 태그 PR은 `newTag`·`digest` 두 줄만(이미지는 다이제스트로 배포). 봇은 `bump/**` 브랜치에만 쓸 수 있음(ruleset `bot-only-bump-branches`). App 키는 앱 repo environment `tag-bump`(main만) |
 | CD | 클러스터 안 ArgoCD가 pull. 롤백은 git revert |
-| 외부 노출 | Cloudflare Tunnel(아웃바운드만). 인바운드 포트 없음, k3s API 공개 노출 없음 |
+| 외부 노출 | Cloudflare Tunnel(아웃바운드만). 인바운드 포트 없음. **Ingress를 만드는 것 = 인터넷 공개**(ADR 0012). 공개는 portfolio prod의 `/`와 `/assets`만, lab·관리 UI·k3s API는 공개 금지(검사기가 PR에서 막음). 공개하는 앱은 NetworkPolicy 필수. 도메인 `june21621.dev`(Cloudflare Registrar) |
 | 내부 관측 | 경량 kube-prometheus-stack(보존 7일), Alertmanager → Discord(warning·critical, URL은 Secret 파일 경로로만). Grafana는 `make grafana-ui`. k3s 내장 컴포넌트·API SLO 기본 규칙 끔, 직접 만든 규칙은 promtool 테스트(ADR 0010). 안 쓰는 API 히스토그램과 k3s kubelet 중복 수집은 수집 단계에서 drop. 로그 스택(Loki) 없음 |
-| 외부 관측 | 호스트에 CloudWatch Agent + SSM 하이브리드 활성화. 노드 지표 10개 이하, 하트비트 알람(TreatMissingData=breaching) → SNS 이메일. 월 $5 이하 |
+| 외부 관측 | 호스트에 CloudWatch Agent + SSM 하이브리드 활성화. 노드 지표 7개, 알람은 하트비트 1개만(TreatMissingData=breaching) → SNS 이메일, 감지 약 8분 30초. 월 $5 이하. SSM은 인증에만 쓰고 명령 통로는 IAM에서 막음(ADR 0011) |
 | 감시자 감시 | Alertmanager Watchdog → healthchecks.io (dead man's switch). 끊기면 **이메일**(Discord 아님), 감지 약 15분 |
 | 시크릿 | SOPS + age로 확정(ADR 0003). 호스트는 Ansible `community.sops`가 관리 PC에서 복호화해 전달, 클러스터는 ArgoCD KSOPS + **클러스터 전용 age 키**(`gitops/`만 풀 수 있음, ADR 0008) |
 | 원격 접속 | Tailscale (호스트에 직접 설치). **Tailscale 트래픽은 ufw를 거치지 않으므로 포트 제한은 Tailscale ACL**(ADR 0004) |
 | 백업 | k3s etcd 스냅샷 → S3 (복원 리허설 2026-10-20). 볼륨 데이터(DB) 백업은 DB가 생기면 restic 검토 |
-| AWS 접근 | 사람: IAM Identity Center(서울, 조직 인스턴스) + 로그인마다 MFA, 평소 root 사용 안 함. 관리 PC: SSO 프로필 `homelab-tfstate`(tfstate 버킷 객체만, 세션 1시간, 장기 키 없음). 미니 PC: IAM 사용자 `homelab-k3s-backup`(백업 버킷만, 장기 키, 원본은 Bitwarden). 버킷 `june21621-homelab-tfstate`·`june21621-homelab-k3s-backup`, 생성·설정은 `scripts/aws-bootstrap.sh`(CloudShell) |
+| AWS 접근 | 사람: IAM Identity Center(서울, 조직 인스턴스) + 로그인마다 MFA, 평소 root 사용 안 함. 관리 PC: SSO 프로필 `homelab-tfstate`(tfstate 버킷 객체만)·`homelab-terraform`(7단계 리소스만), 세션 1시간, 장기 키 없음. 미니 PC: SSM 하이브리드 임시 자격 증명(지표 전송 + 백업 버킷). 옛 장기 키 `homelab-k3s-backup`은 비활성화(2026-12-28), 삭제 예정. 버킷 `june21621-homelab-tfstate`·`june21621-homelab-k3s-backup`, 생성·설정은 `scripts/aws-bootstrap.sh`(CloudShell) |
 | PR 프리뷰 | 별도 repo `pr-preview-operator`(Python, kopf). 이 repo에서는 차트만 참조 |
 
 ### 호스트 vs k3s 배치 원칙
@@ -72,7 +72,7 @@ homelab/
 ├── docs/runbook.md     # seed 절차, BIOS 설정, 수동 작업 기록
 ├── docs/adr/           # 설계 결정 기록
 ├── docs/verification/  # 장애·복원 검증 기록 (재현 방법, 기대·실제, 감지·복구 시간)
-└── Makefile            # make host / kubeconfig / verify-k3s / etcd-restore (최종: make up)
+└── Makefile            # make host / aws-register / verify-k3s / verify-isolation / etcd-restore … (최종: make up)
 ```
 
 ## 진행 단계 (각 단계는 확인 기준 통과 후 다음으로)
@@ -103,15 +103,22 @@ homelab/
      controller가 자기 메모리 수정을 못 적용하는 교착을 Git과 같은 값 kubectl patch + 파드 삭제로 복구(약 7분). ADR 0010
    - 안 쓰는 API 히스토그램 drop + k3s kubelet 중복 수집 제거로 시계열 12.1만 → 4.7만(−61%), Prometheus 메모리 최대 550 → 398Mi(2026-11-19).
      Discord 문구는 짧은 한국어 템플릿(실제 알림으로 테스트)
-7. **CloudWatch + Terraform(AWS) + Cloudflare Tunnel** — SSM 하이브리드, 하트비트 알람 → SNS 이메일, Budgets $5, Tailscale ACL Terraform 이관
+7. ✅ **CloudWatch + Terraform(AWS) + Cloudflare Tunnel** — SSM 하이브리드, 하트비트 알람 → SNS 이메일, Budgets $5, Tailscale ACL Terraform 이관
    - 확인: 에이전트를 멈추면 알람 이메일 수신, 외부에서 서비스 URL 접속(인바운드 포트 0)
+   - 결과: 정지 8분 30초 뒤 이메일, 복구 2분 30초(2026-12-16). 백업을 장기 키에서 임시 자격 증명으로 전환(2026-12-19).
+     june21621.dev 공개, 열린 주소는 `/`·`/assets`뿐, 공개한 파드에서 안쪽 접속 시도 23개 판정 통과(2026-12-31,
+     `docs/verification/2026-12-31-external-observability.md`). ADR 0011·0012
+7.5 **Argo Workflows + 수집 파이프라인(suyu)** — 정해진 시각에 도는 배치 작업을 클러스터에서 실행. ArgoCD 앱으로 설치, UI는 비공개(검사기 금지 목록에 추가)
+   - 시작 조건: suyu 파이프라인을 실제 데이터로 1회 실행, Dockerfile, 재사용 빌드 워크플로 호출
+   - 확인: 예약 실행 성공, 실패 시 Discord 알림, 기반 컴포넌트 메모리 예산(4GB 안팎) 유지
 8. **PR 프리뷰 오퍼레이터** — 쿼터·동시성 상한·TTL·PR 코멘트 상태 보고, README에 ApplicationSet PR Generator와 비교
-9. **장애 검증 (생략 금지)** — 전원 차단(하트비트 알람까지 시간), 프리뷰 쿼터 초과, 프리뷰 OOM, ArgoCD 동기화 실패·롤백, 재부팅 후 자동 복구, 클러스터 삭제 후 재구축, ArgoCD 자기 업그레이드 실패 → `terraform apply -replace` 비상 재설치, selfHeal이 kubectl 직접 변경을 되돌림. 각각 재현·기대·실제·감지/복구 시간 기록
+9. **장애 검증 (생략 금지)** — 전원 차단(하트비트 알람까지 시간), 프리뷰 쿼터 초과, 프리뷰 OOM, ArgoCD 동기화 실패·롤백, 재부팅 후 자동 복구, 클러스터 삭제 후 재구축, ArgoCD 자기 업그레이드 실패 → `terraform apply -replace` 비상 재설치, selfHeal이 kubectl 직접 변경을 되돌림, 오래 꺼졌다 켜진 뒤 SSM 등록 유지, 임시 자격 증명으로 etcd 복원, 수집 중 전원 차단, PVC 가득 참, 파이프라인 롤백. 각각 재현·기대·실제·감지/복구 시간 기록
 
 ## 작업 규칙 (반드시 지킬 것)
 - **SSH·방화벽·네트워크 설정 변경 전**: 변경 내용을 먼저 보여주고 승인받기. 기존 SSH 세션을 유지한 채 새 세션으로 접속 확인 후 다음 진행 (잠김 방지)
   - Tailscale 경유 포트 제한은 ufw가 아니라 **Tailscale ACL**에서 한다. 방화벽 변경 후에는 바깥에서 실제로 접속해 확인(`make verify-k3s`)
 - **파괴적 명령 금지**: `rm -rf`, `kubectl delete`, 디스크 포맷, `terraform destroy` 등은 실행 전 반드시 확인
+- **공개 범위를 넓힐 때**(Ingress 경로·주소 추가)는 밖에서 무엇을 할 수 있게 되는지 먼저 보여주고 승인받기. 공개 후 `make verify-isolation`과 바깥 접속으로 확인
 - **ArgoCD 이후 클러스터 변경은 Git으로만**. 클러스터에는 조회·디버깅(get, describe, logs)만
   - 예외: ArgoCD가 자기 수정을 적용하지 못하는 교착일 때만, 사용자 승인 후 **Git에 이미 병합된 것과 같은 값**을 kubectl로 넣는다(ADR 0009). runbook에 기록
   - Alertmanager API(테스트 알림·silence, `make alert-test`)는 클러스터 리소스를 바꾸지 않으므로 허용
@@ -127,7 +134,5 @@ homelab/
 
 ## 미정 사항 (해당 단계에서 사용자에게 확인)
 - PR 프리뷰 코멘트용 GitHub App 생성 — 8단계 전, 콘솔 수동
-- Terraform용 AWS 권한 세트(`homelab-terraform`: IAM·SSM·SNS·CloudWatch·Budgets) 추가 — 7단계 전
-- Cloudflare에서 쓸 도메인 (구매 예정) — 7단계 전
 - PR 프리뷰 앱을 미니 PC에 띄우는 동시 개수 상한 값 — 메모리 실측에서 역산
-- AWS 액세스 키(`homelab-k3s-backup`) 교체 주기, 또는 SSM 하이브리드 임시 자격 증명으로 대체 가능한지(7단계에서 검증)
+- 프리뷰용 와일드카드 주소 형식 — 8단계 전

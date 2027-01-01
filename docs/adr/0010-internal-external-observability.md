@@ -58,3 +58,7 @@
 - **k3s 한 프로세스의 반대쪽 영향**: kubelet 지표 주소가 API 서버·etcd 지표까지 내보내 같은 지표를 두 번 저장하고 있었다.
   쓰지 않는 API 히스토그램 drop + kubelet 쪽 사본 drop으로 시계열 120,637 → 46,740(−61%), Prometheus 메모리 최대 550 → 398Mi(2026-11-19)
 - Discord 문구는 짧은 한국어 템플릿(대상·이유·한국 시간만), 실제 받은 알림으로 테스트한다
+- 7단계 보완(2026-12-31): CloudWatch 알람은 **하트비트 1개만** 뒀다. CPU·메모리·디스크 알람은 Prometheus와 겹쳐 같은 문제로 두 번 울린다.
+  지표 7개는 노드가 죽은 뒤 "죽기 직전 상태"를 보는 기록용이다. 감지 약 8분 30초(`docs/verification/2026-12-31-external-observability.md`)
+- 차트 기본 규칙 `AlertmanagerFailedToSendAlerts`·`AlertmanagerClusterFailedToSendAlerts`를 껐다(2026-12-16). healthchecks.io 핑 한 번 실패에도
+  warning과 critical이 함께 왔다. Discord 전송이 계속 실패할 때만 알리는 `AlertmanagerDiscordFailing`으로 바꿨다

@@ -31,7 +31,7 @@ Tailscale 쪽 포트 제한은 **Tailscale ACL(grants)**로 한다.
 - `autogroup:member` → `autogroup:self`: 전부 (같은 사람의 기기끼리)
 - 기본 "모든 기기 → 모든 기기" 규칙 삭제
 
-지금은 관리 콘솔에서 수동으로 적용했고(runbook 기록), 4단계에서 Terraform으로 옮기면서 `tests`(허용·차단 자동 검사)를 넣는다.
+처음에는 관리 콘솔에서 수동으로 적용했고(runbook 기록), 7단계(2026-11-29)에서 Terraform(`terraform/tailscale`)으로 옮기면서 `tests`(허용·차단 자동 검사)를 넣었다.
 ufw의 tailscale0 규칙은 Tailscale을 netfilter 끔 모드로 바꿀 때를 대비한 이중 장치로 남겨 둔다.
 
 ## 검토한 대안
@@ -46,5 +46,6 @@ ufw의 tailscale0 규칙은 Tailscale을 netfilter 끔 모드로 바꿀 때를 �
 - 확인 결과(2026-10-18): Tailscale 경유 22·6443·ping 허용, 10250·31494·31889 차단. 기존 SSH 세션 유지
 - 접근 제어가 **두 곳**에 나뉜다: LAN은 ufw, Tailscale은 ACL. 규칙을 바꿀 때 둘 다 봐야 한다
 - 미니 PC(`tag:server`)가 먼저 사람 기기로 연결하는 것은 막힌다. 그런 경로가 필요해지면 ACL에 명시한다
+- AWS SSM 등록이 ACL을 거치지 않는 관리 경로가 될 수 있어 명령 통로를 막았다(ADR 0011)
 - 교훈: 방화벽 규칙은 "넣었다"가 아니라 **바깥에서 실제로 접속해 봐야** 검증된다. 확인 스크립트에 Tailscale 경유
   포트 검사를 상시로 넣었다
