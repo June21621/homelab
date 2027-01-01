@@ -127,6 +127,7 @@ ArgoCD·모니터링 줄은 6단계 실측(2026-11-17, 노드 전체 사용 3.8G
 - Terraform `aws-observability`(서울):
   - SSM 하이브리드용 IAM 역할(`AmazonSSMManagedInstanceCore` + `CloudWatchAgentServerPolicy`), `aws_ssm_activation`(등록 1회, 만료 짧게)
   - SNS 토픽 + 이메일 구독, 알람: 하트비트(지표 SampleCount, 60초×3, `TreatMissingData=breaching`), CPU, 메모리, 루트 디스크
+    - (2026-11-23 변경) 하트비트 1개만 둔다. 나머지는 Prometheus와 겹친다(7단계 설계 §3.3, ADR 0010)
   - AWS Budgets: CloudWatch 서비스 필터 월 $5 알림 [제안: 기존 계정 전체 $10 예산은 그대로 둠]
 - Ansible `aws_observability` 역할(호스트): SSM Agent 설치·하이브리드 등록(활성화 코드는 SOPS 또는 실행 시 입력), CloudWatch Agent(버전 고정·서명 확인) + 설정 템플릿
   - 지표: cpu_usage_active, mem_used_percent, disk_used_percent(/), swap_used_percent, load(1m)… 10개 이하, 차원은 호스트 하나, 60초 간격

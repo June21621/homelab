@@ -11,7 +11,9 @@
   첫 `make host`는 `ansible/inventory/hosts.yml`의 `ansible_host`를 LAN IP(192.168.35.235)로 바꿔 실행 →
   실행 중 키 입력(또는 `TAILSCALE_AUTHKEY` 환경변수) → 끝나면 새 Tailscale IP로 inventory 갱신
 - Tailscale 버전을 올릴 때도 LAN IP로 실행 (tailscaled 재시작으로 Tailscale 경유 연결이 끊김)
-- k3s는 `make host`가 함께 설치한다(토큰·백업 키는 SOPS 파일에서). 이어서 관리 PC에서 `make kubeconfig` → `make verify-k3s`
+- AWS 등록: 첫 `make host`는 k3s 설치 전에 "SSM 미등록"으로 **멈추는 것이 정상**이다. 관리 PC에서 `make aws-register`(활성화 교체 화면에서 `yes`)
+  → 다시 `make host`. 백업이 이 등록에서 나오는 임시 자격 증명을 쓰므로 k3s보다 먼저다(ADR 0011). 이미 Online이면 아무것도 하지 않는다
+- k3s는 `make host`가 함께 설치한다(토큰은 SOPS 파일에서). 이어서 관리 PC에서 `make kubeconfig` → `make verify-k3s`
 - 클러스터 상태를 S3 백업으로 되돌릴 때: 미니 PC에서 `sudo k3s etcd-snapshot ls`로 이름 확인(또는 관리 PC에서
   `kubectl get etcdsnapshotfiles`) → 관리 PC에서 `make etcd-restore SNAPSHOT=<이름>` → `yes` → **1~2분 뒤 `make verify-k3s`로 확인**
   (플레이북 성공만 믿지 말 것. 복원된 etcd의 노드 상태가 이미 Ready라 kubelet 보고 전에도 통과할 수 있음)
@@ -44,7 +46,22 @@
   - 브라우저 승인이 안 되면 `aws configure sso --use-device-code`
 - 평소: `aws sso login --profile homelab-tfstate`
 - 버킷·백업용 IAM 사용자를 다시 만들 때: AWS 콘솔(서울) CloudShell에 `scripts/aws-bootstrap.sh` 업로드 → `sha256sum`으로 파일 확인 → `bash aws-bootstrap.sh check` → `apply`
-  - 액세스 키 생성과 Identity Center 권한 세트 `homelab-tfstate`(인라인 정책은 apply 출력)는 콘솔에서 직접
+  - Identity Center 권한 세트 `homelab-tfstate`·`homelab-terraform`은 콘솔에서 직접(인라인 정책은 apply 출력과 repo의 정책 파일).
+    설명 칸은 영문만 받는다
+- 밖의 관측(SSM 역할·하트비트 알람·SNS·Budgets): `make aws-plan` → `make aws-apply`. 처음 적용하면 SNS 구독 확인 메일의 링크를 눌러야 알람이 온다
+  - 관리 PC 처음 한 번: SSO 프로필 `homelab-terraform`(session `homelab` 재사용)
+
+### Tailscale ACL
+- `make tailscale-plan` → `make tailscale-apply`(OAuth 클라이언트 ID·비밀값 입력). 콘솔에서 고치면 다음 apply가 되돌린다
+  - OAuth 클라이언트는 정책 파일 쓰기 권한만
+
+### Cloudflare
+- 계정 2FA 필수. API 토큰(그 도메인만): Account Cloudflare Tunnel Edit / Zone Read / DNS Edit / Zone Settings Edit / Single Redirect Edit / Zone WAF Edit
+- `make cloudflare-plan` → `make cloudflare-apply`(API 토큰 입력)
+- Tunnel은 클러스터를 다시 만들어도 그대로 쓴다. **Tunnel을 새로 만들었을 때만** `make cloudflared-secret` → 바뀐 SOPS 파일 PR
+- 공개 범위를 넓힐 때는 **막는 규칙을 먼저 적용하고 Ingress를 나중에 병합**한다. 급히 닫을 때는 Ingress PR을 Revert
+- 공개 후 확인: `make verify-isolation`(공개한 파드에서 안쪽으로 못 가는지), `make verify-k3s`
+- 콘솔에서만 바꾼 설정: Speed → Settings → Web analytics(RUM) **Disabled**(2026-12-31)
 
 ### GitHub
 - homelab은 public이어야 한다(무료 요금제에서 main 보호·자동 병합을 쓰기 위해). 공개 전 `gitleaks git`으로 전체 히스토리 확인
@@ -78,7 +95,7 @@
 ### Git 밖에 보관하는 비밀값 (Bitwarden, 값은 여기 적지 않음)
 - AWS root 이메일·비밀번호 (MFA는 휴대폰 Google Authenticator — Bitwarden에 넣지 않음)
 - AWS 액세스 포털 URL, `june1` 비밀번호
-- `homelab-k3s-backup` 액세스 키 ID·비밀 액세스 키
+- `homelab-k3s-backup` 액세스 키 (2026-12-28 비활성화. AWS에서 키를 지운 뒤 이 항목도 삭제)
 - Bitwarden 복구 코드 (종이, Bitwarden 밖)
 - `homelab-sops-age`: age 개인키 (보안 메모, 2026-10-18 교체본). 이 키로 repo의 `*.sops.yaml`을 연다
   - k3s 토큰은 Bitwarden이 아니라 SOPS 파일(`host_vars/homelab/secrets.sops.yaml`)에만 있다
@@ -168,10 +185,27 @@
   — 결과는 `docs/verification/2026-11-17-monitoring-alerts.md`
 - 참고: healthchecks.io 메일에는 집 공인 IP가 찍힌다. public repo 문서에 옮기지 않는다
 
+### 2026-11-29 ~ 12-31 (7단계: 밖의 관측 + 공개)
+- 11-29 Tailscale OAuth 클라이언트 생성(정책 파일 쓰기만) → ACL을 Terraform으로 이관
+- 11-29 CloudShell에서 `aws-bootstrap.sh apply`: 권한 경계 `homelab-boundary` 생성. 콘솔에서 권한 세트 `homelab-terraform` 생성·할당
+- 11-29 `make aws-apply` → SNS 구독 확인 → `make aws-register`
+- 11-29 Tailscale이 스스로 1.104.6까지 올라가 있어 `make host` 실패 → 고정 버전을 맞추고 자동 업데이트 끔
+- 12-11 유선 링크 끊김이 반복돼 랜선 교체(교체 뒤 `carrier_changes` 기준값 24)
+- 12-16 하트비트·명령 통로 실험, 12-19 백업을 임시 자격 증명으로 전환, 12-28 장기 키 비활성화
+- 12-25 도메인 `june21621.dev` 구매(Cloudflare Registrar), 계정 2FA, API 토큰 생성
+- 12-28 `make cloudflare-apply`(8개), 12-31 차단 규칙 추가 → `make cloudflared-secret` → 병합(공개)
+- 결과: `docs/verification/2026-12-31-external-observability.md`
+
 ## 3. 남은 수동 작업
+- [ ] 2027-01-04 무렵: 콘솔에서 `homelab-k3s-backup` 액세스 키 삭제 → 정리 PR(SOPS 키 항목, `scripts/init-host-secrets.sh`, host_vars 주석)
+- [ ] IAM 사용자 목록에 있는 다른 한 명의 이름·용도 확인
+- [ ] 도메인 자동 갱신과 결제 수단 확인 (매년 12월)
+- [ ] portfolio의 `/metrics`를 Ingress가 가리키지 않는 별도 포트로 옮기기 (지금은 경로 제한과 Cloudflare로 막음)
+- [ ] 계획된 k3s 재시작 전 silence 넣기 검토 (재시작 뒤 `PrometheusOperatorListErrors` 오탐, 2026-12-19)
+- [ ] 9단계 전원 차단 때 함께 확인: 하트비트 감지 시간, 오래 꺼졌다 켜져도 SSM 등록 유지, 임시 자격 증명으로 etcd 복원
 - [ ] 공유기 DHCP 예약: `68:1d:ef:3f:d7:fe` → `192.168.35.235`
 - [x] Tailscale 관리 콘솔에서 이 기기의 key expiry 끄기 (2026-10-08)
-- [ ] 7단계: Tailscale ACL(tagOwners, grants 2개)을 Terraform으로 이관하고 `tests`(22·6443 허용, 10250·80·443 차단) 추가
+- [x] 7단계: Tailscale ACL(tagOwners, grants 2개)을 Terraform으로 이관하고 `tests` 추가 (2026-11-29)
 - [ ] Wi-Fi 예비 경로 설정(비밀번호 포함)을 SOPS + Ansible로 옮기기 (SOPS 준비됨, 지금 가능)
 - [x] 6단계: 유선 링크 끊김 알림 (`WiredLinkDown`·`WiredLinkFlapping` + promtool 테스트, 2026-11-17. 실제 케이블 분리는 9단계)
 - [ ] 9단계 유선 케이블 분리 검증 때 확인: 수집 자체가 실패해 `WiredLinkDown` 대신 TargetDown·KubeletDown만 오는지.
@@ -180,7 +214,7 @@
 - [ ] 서비스에 DB가 생기면 볼륨 데이터 백업(restic 등) 검토 — etcd 스냅샷에는 볼륨이 없음
 - [ ] Google Authenticator 클라우드 백업 확인, 또는 AWS root에 두 번째 MFA 등록
 - [x] 4단계: `homelab-k3s-backup` 키를 실제 업로드(etcd 스냅샷)로 검증 (2026-10-18 정기 스냅샷부터 S3 업로드, 2026-10-20 S3 사본으로 복원)
-- [ ] AWS 액세스 키 교체 주기 정하기 (예: 1년)
+- [x] AWS 액세스 키 교체 주기 정하기 → 장기 키를 없애고 SSM 임시 자격 증명으로 대체 (2026-12-19)
 - [ ] PAT `homelab-terraform-github-pat` 갱신 (2027-02-10 만료 전)
 - [x] 6단계: Discord 웹훅을 `gitops/`에 SOPS로 (KSOPS 첫 실사용, 2026-11-17. 클러스터 키만으로 복호화 확인)
 - [x] 6-4: API·etcd 히스토그램 drop — 7종 drop 후 절반만 줄어 원인 확인: k3s kubelet 주소가 API 서버·etcd 지표까지 내보내 중복 수집.
