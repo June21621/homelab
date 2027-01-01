@@ -226,11 +226,51 @@ def test_retention():
     assert any("retention" in e for e in cr.check_monitoring(docs))
 
 
+def root_apps():
+    """실제 gitops/root/의 앱 정의. 각 테스트가 한 군데만 바꾼다"""
+    root = Path(__file__).parent.parent / "gitops/root"
+    return {f.stem: yaml.safe_load(f.read_text(encoding="utf-8")) for f in sorted(root.glob("*.yaml"))}
+
+
+def test_root_apps_pass():
+    assert cr.check_apps(list(root_apps().values())) == []
+
+
 def test_monitoring_app_no_finalizer():
-    app = {"kind": "Application", "metadata": {"name": "monitoring", "finalizers": [cr.FINALIZER]}}
-    assert any("monitoring" in e for e in cr.check_apps([app]))
-    app["metadata"].pop("finalizers")
-    assert cr.check_apps([app]) == []
+    apps = root_apps()
+    apps["monitoring"]["metadata"]["finalizers"] = [cr.FINALIZER]
+    assert any("monitoring" in e for e in cr.check_apps(list(apps.values())))
+
+
+def _inline_values(apps):
+    apps["monitoring"]["spec"]["sources"][0]["helm"]["valuesObject"] = {"grafana": {"ingress": {"enabled": True}}}
+
+
+ROOT_BREAKS = {
+    "앱이 아닌 리소스": lambda a: a.update(x={"kind": "Ingress", "metadata": {"name": "x", "namespace": "monitoring"}}),
+    "List로 감싼 리소스": lambda a: a.update(x={"kind": "List", "items": []}),
+    "종류 없는 파일": lambda a: a.update(x={"name": "chart"}),
+    "values를 앱 정의에 직접": _inline_values,
+    "다른 values 파일": lambda a: a["argocd"]["spec"]["sources"][0]["helm"].update(valueFiles=["$values/other.yaml"]),
+    "다른 차트": lambda a: a["monitoring"]["spec"]["sources"][0].update(chart="other"),
+    "다른 차트 저장소": lambda a: a["argocd"]["spec"]["sources"][0].update(repoURL="https://example.com/charts"),
+    "다른 Git 저장소": lambda a: a["portfolio-prod"]["spec"]["source"].update(repoURL="https://github.com/other/repo.git"),
+    "다른 브랜치": lambda a: a["portfolio-prod"]["spec"]["source"].update(targetRevision="dev"),
+    "검사하지 않는 폴더": lambda a: a["portfolio-lab"]["spec"]["source"].update(path="gitops/apps/new"),
+    "플랫폼 폴더를 서비스 앱이": lambda a: a["portfolio-lab"]["spec"]["source"].update(path="gitops/platform/monitoring"),
+    "앱 정의에서 kustomize 덮어쓰기": lambda a: a["portfolio-prod"]["spec"]["source"].update(kustomize={"images": ["x"]}),
+    "관리 네임스페이스에 서비스 앱": lambda a: a["portfolio-lab"]["spec"]["destination"].update(namespace="argocd"),
+    "다른 클러스터": lambda a: a["portfolio-lab"]["spec"]["destination"].update(server="https://10.0.0.1"),
+    "source와 sources 함께": lambda a: a["argocd"]["spec"].update(source={"repoURL": "https://example.com", "path": "x"}),
+}
+
+
+@pytest.mark.parametrize("name", ROOT_BREAKS)
+def test_root_folder_only_known_apps(name):
+    """gitops/root에 넣은 것은 그대로 클러스터에 적용된다 → 검사하는 곳만 가리키는 Application만 둔다"""
+    apps = root_apps()
+    ROOT_BREAKS[name](apps)
+    assert cr.check_apps(list(apps.values()))
 
 
 @pytest.mark.parametrize("relabelings", [
@@ -303,6 +343,14 @@ if __name__ == "__main__":
 # --- 7-5 "Ingress = 공개" (7단계 설계 §3.7) ---
 # Tunnel이 모든 요청을 Traefik으로 넘기므로, 공개 리소스를 하나 만들면 곧 인터넷 공개다
 
+OPEN_PATHS = {("/", "Exact"), ("/assets", "Prefix")}
+
+
+def use_example_domain(monkeypatch):
+    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    monkeypatch.setattr(cr, "PUBLIC_PATHS", {"example.com": OPEN_PATHS, "www.example.com": OPEN_PATHS}, raising=False)
+
+
 def public_doc(kind, name="x", **spec):
     api = {"Ingress": "networking.k8s.io/v1", "Service": "v1",
            "Gateway": "gateway.networking.k8s.io/v1", "HTTPRoute": "gateway.networking.k8s.io/v1"}.get(kind, "traefik.io/v1alpha1")
@@ -326,10 +374,18 @@ PUBLIC_DOCS = [
     public_doc("HTTPRoute"),
     public_doc("Service", type="LoadBalancer"),
     public_doc("Service", type="NodePort"),
+    public_doc("Service", type="ExternalName", externalName="argocd-server.argocd.svc.cluster.local"),
+    public_doc("Service", externalIPs=["192.168.35.235"]),
+    public_doc("TCPRoute"),
+    public_doc("TLSRoute"),
+    public_doc("UDPRoute"),
+    public_doc("GRPCRoute"),
+    public_doc("HelmChart"),
+    public_doc("HelmChartConfig"),
 ]
 
 
-@pytest.mark.parametrize("doc", PUBLIC_DOCS, ids=lambda d: d["kind"] + d["spec"].get("type", ""))
+@pytest.mark.parametrize("doc", PUBLIC_DOCS, ids=lambda d: d["kind"] + d["spec"].get("type", "") + ("externalIPs" if "externalIPs" in d["spec"] else ""))
 def test_public_kinds_forbidden_in_admin_apps(doc):
     """Helm values 한 줄(server.ingress.enabled 등)로 ArgoCD·Grafana가 공개되는 실수를 막는다"""
     assert any("공개 리소스" in e for e in cr.check_argocd([doc])), "argocd"
@@ -348,7 +404,7 @@ def test_lab_ingressroute_rejected():
 
 
 def test_prod_without_ingress_passes(monkeypatch):
-    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    use_example_domain(monkeypatch)
     assert cr.check_prod_ingress([]) == []
 
 
@@ -360,27 +416,27 @@ def test_prod_ingress_without_domain_rejected(monkeypatch):
 
 @pytest.mark.parametrize("host", ["example.com", "www.example.com"])
 def test_prod_ingress_allowed_hosts(monkeypatch, host):
-    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    use_example_domain(monkeypatch)
     assert cr.check_prod_ingress([ingress(host)]) == []
 
 
 @pytest.mark.parametrize("host", ["a.b.example.com", "*.example.com", "example.com.evil.net", "evilexample.com", None])
 def test_prod_ingress_bad_hosts(monkeypatch, host):
     """무료 인증서는 도메인과 한 단계 아래까지. 와일드카드·다른 도메인·Host 없음(모든 이름 받음) 금지"""
-    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    use_example_domain(monkeypatch)
     assert cr.check_prod_ingress([ingress(host)])
 
 
 @pytest.mark.parametrize("cls", [None, "nginx"])
 def test_prod_ingress_class_required(monkeypatch, cls):
-    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    use_example_domain(monkeypatch)
     assert cr.check_prod_ingress([ingress("example.com", cls=cls)])
 
 
 @pytest.mark.parametrize("doc", [public_doc("IngressRoute"), public_doc("Service", type="NodePort")], ids=["IngressRoute", "NodePort"])
 def test_prod_other_public_kinds_rejected(monkeypatch, doc):
     """prod도 Ingress만. Traefik 전용 IngressRoute 등은 검사 우회 통로가 된다"""
-    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    use_example_domain(monkeypatch)
     assert cr.check_prod_ingress([doc])
 
 
@@ -390,7 +446,12 @@ def test_prod_check_wired_into_app(monkeypatch):
 
 
 # --- 7-7 cloudflared (7단계 설계 §3.6·§3.8) ---
-PRIVATE_RANGES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"]
+PRIVATE_RANGES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"]
+
+
+def ns_peer(namespace, pod_labels=None):
+    peer = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": namespace}}}
+    return peer | ({"podSelector": {"matchLabels": pod_labels}} if pod_labels else {})
 
 
 def cloudflared_docs():
@@ -408,9 +469,13 @@ def cloudflared_docs():
         {"kind": "Service", "metadata": {"name": "cloudflared-metrics"}, "spec": {"type": "ClusterIP"}},
         {"kind": "NetworkPolicy", "metadata": {"name": "cloudflared"}, "spec": {
             "podSelector": {}, "policyTypes": ["Ingress", "Egress"],
+            "ingress": [{"from": [ns_peer("monitoring")], "ports": [{"protocol": "TCP", "port": 2000}]}],
             "egress": [
-                {"to": [{"namespaceSelector": {}, "podSelector": {}}], "ports": [{"port": 8000}]},
-                {"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": list(PRIVATE_RANGES)}}], "ports": [{"port": 7844}]},
+                {"to": [ns_peer("kube-system", {"app.kubernetes.io/name": "traefik"})], "ports": [{"protocol": "TCP", "port": 8000}]},
+                {"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": list(PRIVATE_RANGES)}}],
+                 "ports": [{"protocol": "UDP", "port": 7844}, {"protocol": "TCP", "port": 7844}, {"protocol": "TCP", "port": 443}]},
+                {"to": [ns_peer("kube-system", {"k8s-app": "kube-dns"})],
+                 "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]},
             ]}},
     ]
 
@@ -458,6 +523,12 @@ POLICY_BREAKS = {
     "대상 없는 egress": lambda s: s["egress"].append({"ports": [{"port": 443}]}),
     "포트 없는 egress": lambda s: s["egress"][0].pop("ports"),
     "사설 대역 허용": lambda s: s["egress"][1]["to"][0]["ipBlock"].update({"except": PRIVATE_RANGES[:2]}),
+    "모든 파드의 8080": lambda s: s["egress"].append({"to": [{"namespaceSelector": {}}], "ports": [{"port": 8080}]}),
+    "Traefik 말고 argocd로": lambda s: s["egress"][0].update(to=[ns_peer("argocd")]),
+    "포트 범위": lambda s: s["egress"][0]["ports"][0].update(endPort=65535),
+    "인터넷 포트 추가": lambda s: s["egress"][1]["ports"].append({"port": 22}),
+    "아무 파드나 들어옴": lambda s: s["ingress"].append({"from": [{"namespaceSelector": {}}]}),
+    "클라우드 메타데이터 주소": lambda s: s["egress"][1]["to"][0]["ipBlock"]["except"].remove("169.254.0.0/16"),
     "사설 대역 직접 허용": lambda s: s["egress"][1]["to"][0].update(ipBlock={"cidr": "192.168.35.0/24"}),
 }
 
@@ -496,10 +567,13 @@ def test_app_needs_isolation_policy(chaos):
 
 
 @pytest.mark.parametrize("over", [
+    {"ingress": [{"from": [traefik_peer({"matchLabels": {"app.kubernetes.io/name": "traefik"}}), {"namespaceSelector": {}}]}]},
+    {"ingress": [{"from": [traefik_peer({})]}]},
+    {"egress": [{"to": [{"namespaceSelector": {}}], "ports": [{"port": 8080}]}]},
     {"ingress": [{"ports": [{"port": 8000}]}]},
     {"egress": [{}]},
     {"policyTypes": ["Ingress"]},
-], ids=["아무나 들어옴", "어디로든 나감", "나가는 제한 없음"])
+], ids=["Traefik과 모든 파드", "kube-system 모든 파드", "다른 파드로 나감", "아무나 들어옴", "어디로든 나감", "나가는 제한 없음"])
 def test_app_policy_must_restrict(over):
     assert any("NetworkPolicy" in e for e in cr.check_app([app_policy(**over)], chaos=False))
 
@@ -521,12 +595,15 @@ def test_app_policy_lets_traefik_in(selector, ok):
     ([("/", "Prefix")], False),
     ([("/", "Exact"), ("/", "Prefix")], False),
     ([("/", "ImplementationSpecific")], False),
+    ([("/", "Exact"), ("/version", "Exact")], False),
+    ([("/metrics", "Prefix")], False),
+    ([("/assets", "Exact")], False),
     ([(None, "Prefix")], False),
     ([], False),
-], ids=["첫 화면만", "첫 화면+자산 폴더", "전부", "섞어서 전부", "해석이 컨트롤러 마음대로", "경로 없음", "규칙에 경로 없음"])
+], ids=["첫 화면만", "첫 화면+자산 폴더", "전부", "섞어서 전부", "해석이 컨트롤러 마음대로", "버전 주소", "지표 주소", "표와 방식이 다름", "경로 없음", "규칙에 경로 없음"])
 def test_prod_ingress_opens_listed_paths_only(monkeypatch, paths, ok):
     """앱의 모든 주소가 아니라 화면에 필요한 주소만 연다(사용자 2026-12-31). /version·/healthz 등은 밖에서 404"""
-    monkeypatch.setattr(cr, "PUBLIC_DOMAIN", "example.com")
+    use_example_domain(monkeypatch)
     assert (cr.check_prod_ingress([ingress("example.com", paths=paths)]) == []) is ok
 
 
@@ -537,3 +614,63 @@ def test_argocd_ingress_health_override():
     assert any(key in e for e in cr.check_argocd([cm]))
     cm["data"][key] = 'hs = {}\nhs.status = "Healthy"\nreturn hs\n'
     assert not any(key in e for e in cr.check_argocd([cm]))
+
+
+# --- 7-9b 앱이 만들 수 있는 것 (7단계 최종 리뷰) ---
+def app_docs(chaos=False):
+    """정상 앱. 각 테스트가 한 군데만 망가뜨린다"""
+    env = [{"name": "CHAOS_ENABLED", "value": "true"}] if chaos else []
+    return [
+        {"kind": "Namespace", "metadata": {"name": "portfolio"}},
+        {"kind": "Service", "metadata": {"name": "portfolio", "namespace": "portfolio"}, "spec": {}},
+        {"kind": "Deployment", "metadata": {"name": "portfolio", "namespace": "portfolio"}, "spec": {"template": {"spec": {
+            "securityContext": {"runAsNonRoot": True},
+            "containers": [{"name": "app", "resources": RES, "env": env, "ports": [{"containerPort": 8000}],
+                            "image": "ghcr.io/x/y:" + "a" * 40 + "@sha256:" + "b" * 64,
+                            "securityContext": {"readOnlyRootFilesystem": True}}]}}}},
+        app_policy(),
+    ]
+
+
+@pytest.mark.parametrize("chaos", [False, True], ids=["prod", "lab"])
+def test_app_good_passes(chaos):
+    assert cr.check_app(app_docs(chaos), chaos=chaos) == []
+
+
+def _pod(docs):
+    return by_kind(docs, "Deployment")["spec"]["template"]["spec"]
+
+
+APP_BREAKS = {
+    "단독 Pod": lambda d: d.append({"kind": "Pod", "metadata": {"name": "p"}, "spec": {"containers": []}}),
+    "CronJob": lambda d: d.append({"kind": "CronJob", "metadata": {"name": "p"}, "spec": {}}),
+    "권한 부여": lambda d: d.append({"kind": "ClusterRoleBinding", "metadata": {"name": "p"}}),
+    "다른 앱 정의": lambda d: d.append({"kind": "Application", "metadata": {"name": "p"}}),
+    "노드 네트워크": lambda d: _pod(d).update(hostNetwork=True),
+    "노드 프로세스": lambda d: _pod(d).update(hostPID=True),
+    "노드 포트": lambda d: _container(d)["ports"][0].update(hostPort=8000),
+    "노드 폴더": lambda d: _pod(d).update(volumes=[{"name": "h", "hostPath": {"path": "/"}}]),
+    "다른 네임스페이스": lambda d: by_kind(d, "Service")["metadata"].update(namespace="monitoring"),
+    "관리 네임스페이스": lambda d: by_kind(d, "Namespace")["metadata"].update(name="kube-system"),
+}
+
+
+@pytest.mark.parametrize("chaos", [False, True], ids=["prod", "lab"])
+@pytest.mark.parametrize("name", APP_BREAKS)
+def test_app_allowed_resources_only(name, chaos):
+    docs = app_docs(chaos)
+    APP_BREAKS[name](docs)
+    assert cr.check_app(docs, chaos=chaos)
+
+
+def test_prod_chaos_from_reference_rejected():
+    """값을 ConfigMap 참조로 넣으면 켜졌는지 알 수 없다"""
+    docs = app_docs()
+    _container(docs)["env"] = [{"name": "CHAOS_ENABLED", "valueFrom": {"configMapKeyRef": {"name": "c", "key": "k"}}}]
+    assert any("CHAOS_ENABLED" in e for e in cr.check_app(docs, chaos=False))
+
+
+@pytest.mark.parametrize("kind,ok", [("ServiceMonitor", True), ("PrometheusRule", True), ("Ingress", False), ("Service", False), ("Deployment", False)])
+def test_monitoring_extras(kind, ok):
+    """monitoring 앱의 Kustomize 소스(차트 밖)에는 수집 설정과 알림 규칙만"""
+    assert (cr.CHECKS["monitoring-extras"]([{"kind": kind, "metadata": {"name": "x"}, "spec": {}}]) == []) is ok

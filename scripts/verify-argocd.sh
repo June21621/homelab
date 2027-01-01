@@ -53,7 +53,7 @@ render_argocd() {
 }
 
 # gitops/root/의 모든 Application (파일마다 --- 를 붙여 여러 문서로 이어 붙인다)
-apps_finalizer_ok() {
+root_apps_ok() {
   local f
   for f in gitops/root/*.yaml; do
     echo '---'
@@ -74,11 +74,16 @@ argocd_render_ok() {
   uv run --quiet --script scripts/check_rendered.py argocd <<<"${out}"
 }
 
-# 비밀값이 아닌 resources/만 렌더링한다 (CI에는 age 키가 없다)
-cloudflared_render_ok() {
-  local out
-  out="$(kubectl kustomize gitops/platform/cloudflared/resources)" || return 1
-  uv run --quiet --script scripts/check_rendered.py cloudflared <<<"${out}"
+# 플랫폼 앱 폴더를 비밀값 빼고 통째로 렌더링해 검사 (CI에는 age 키가 없다). 사용: platform_dir_ok <폴더 이름> <검사 이름>
+# generators가 정해진 두 줄뿐인지는 check_gitops_tree.py가 확인하므로 그 두 줄만 지운다
+platform_dir_ok() {
+  local out dir rc=0
+  dir="$(mktemp -d)"
+  cp -r "gitops/platform/$1" "${dir}/app"
+  grep -vxF -e 'generators:' -e '  - ./ksops-generator.yaml' "gitops/platform/$1/kustomization.yaml" >"${dir}/app/kustomization.yaml"
+  out="$(kubectl kustomize "${dir}/app")" && uv run --quiet --script scripts/check_rendered.py "$2" <<<"${out}" || rc=1
+  rm -rf "${dir}"
+  return "${rc}"
 }
 
 # 토큰 파일 없이 병합하면 앱이 동기화되지 않는다. 이름·키가 Deployment의 secretKeyRef와 같은지도 본다(암호화 여부는 pre-commit)
@@ -162,10 +167,19 @@ static_checks() {
   check "Terraform이 차트 버전·values·루트 앱을 gitops/에서 읽음" tf_reads_single_source
   check "argo-cd 차트 렌더링: 끈 컴포넌트 없음, 모든 컨테이너 limits" argocd_render_ok
   check "루트 앱: gitops/root를 main에서 자동 동기화(prune·selfHeal)" root_app_ok
-  check "서비스 앱은 finalizer 있음, argocd·root·monitoring은 없음" apps_finalizer_ok
-  check "portfolio prod: 제한·보안 설정·SHA 태그·Namespace, chaos 꺼짐" app_overlay_ok portfolio prod app-prod
-  check "portfolio lab: 제한·보안 설정·SHA 태그·Namespace, chaos 켜짐" app_overlay_ok portfolio lab app-lab
-  check "cloudflared: 제한·보안 설정·버전+digest, 공개 리소스 없음, NetworkPolicy가 사설 대역을 막음" cloudflared_render_ok
+  check "gitops/ 구조 검사기 check_gitops_tree.py 테스트" uv run --quiet --script scripts/test_gitops_tree.py
+  check "gitops/ 구조: 검사에 안 보이는 파일·인터넷 리소스·Secret 아닌 암호화 파일 없음" uv run --quiet --script scripts/check_gitops_tree.py
+  check "gitops/root: 검사하는 폴더·차트만 가리키는 Application만, finalizer 규칙" root_apps_ok
+  # 앱을 추가하면 저절로 검사된다. prod·lab 말고 다른 overlay는 위의 구조 검사가 막는다
+  local overlay app
+  for overlay in gitops/apps/*/overlays/*/; do
+    app="$(cut -d/ -f3 <<<"${overlay}")"
+    overlay="$(basename "${overlay}")"
+    check "${app} ${overlay}: 허용한 종류·자기 네임스페이스만, 제한·보안 설정, 접속 제한, 공개 주소·chaos 규칙" \
+      app_overlay_ok "${app}" "${overlay}" "app-${overlay}"
+  done
+  check "monitoring 차트 밖 리소스: 수집 설정과 알림 규칙만" platform_dir_ok monitoring monitoring-extras
+  check "cloudflared: 제한·보안 설정·버전+digest, 공개 리소스 없음, 정해진 네 길만 통신" platform_dir_ok cloudflared cloudflared
   check "cloudflared 토큰 파일: 있음·암호화됨·이름이 맞음" cloudflared_secret_ok
   check "cloudflared-secret.sh: 토큰을 화면에 안 찍고, 같으면 그대로, 못 읽으면 기존 유지" bash scripts/test-cloudflared-secret.sh
   check "bump-tag.sh: newTag·digest 두 줄만 바꾸고 잘못된 입력은 거부" bash scripts/test-bump-tag.sh

@@ -125,20 +125,27 @@ def check_root(docs):
 # --- "Ingress = 공개" (7단계 설계 §3.7, ADR 0012) ---
 # Cloudflare Tunnel이 모든 요청을 Traefik으로 넘긴다. 그래서 아래 리소스를 하나 만들면 곧 인터넷 공개다.
 # 관리 UI(argocd·monitoring)·chaos가 켜진 앱(lab)·cloudflared에는 금지, prod는 Ingress만 허용한다
-PUBLIC_KINDS = {"Ingress", "IngressRoute", "IngressRouteTCP", "IngressRouteUDP", "Gateway", "HTTPRoute"}
-PUBLIC_SERVICE_TYPES = {"LoadBalancer", "NodePort"}
+PUBLIC_KINDS = {"Ingress", "IngressRoute", "IngressRouteTCP", "IngressRouteUDP",
+                "Gateway", "HTTPRoute", "TCPRoute", "TLSRoute", "UDPRoute", "GRPCRoute",
+                "HelmChart", "HelmChartConfig"}  # 뒤의 둘은 k3s가 차트를 설치·수정하는 종류(내장 Traefik을 밖으로 열 수 있다)
+# ExternalName: 다른 네임스페이스의 Service를 가리켜 Ingress가 관리 UI로 이어지게 할 수 있다
+PUBLIC_SERVICE_TYPES = {"LoadBalancer", "NodePort", "ExternalName"}
 # 공개 도메인. terraform/cloudflare/variables.tf의 zone_name과 같아야 한다(테스트가 확인). None이면 prod Ingress도 막는다
 PUBLIC_DOMAIN: str | None = "june21621.dev"
+# 인터넷에 여는 주소 전부. 여기 없는 Host·경로는 막는다. 공개를 넓히려면 이 표를 먼저 고친다
+PUBLIC_PATHS = {"june21621.dev": {("/", "Exact"), ("/assets", "Prefix")}}
 
 
 def public_resources(docs):
     """인터넷에서 닿을 수 있게 만드는 리소스: 라우팅 규칙 종류 + 노드 포트·외부 IP를 여는 Service"""
     return [d for d in docs if d.get("kind") in PUBLIC_KINDS
-            or (d.get("kind") == "Service" and (d.get("spec") or {}).get("type") in PUBLIC_SERVICE_TYPES)]
+            or (d.get("kind") == "Service" and ((d.get("spec") or {}).get("type") in PUBLIC_SERVICE_TYPES
+                                                or (d.get("spec") or {}).get("externalIPs")))]
 
 
 def describe(doc):
-    svc_type = (doc.get("spec") or {}).get("type")
+    spec = doc.get("spec") or {}
+    svc_type = "externalIPs" if spec.get("externalIPs") else spec.get("type")
     return f"{doc['kind']}{'(' + svc_type + ')' if doc['kind'] == 'Service' else ''}/{doc['metadata']['name']}"
 
 
@@ -180,9 +187,8 @@ def check_prod_ingress(docs):
             if not paths:
                 errors.append(f"{where}: 열 경로(paths)를 적어야 함")
             for p in paths:
-                # Prefix /는 앱의 모든 주소를 연다. 화면에 필요한 주소만 Exact로, 자산 폴더는 Prefix로
-                if p.get("pathType") not in ("Exact", "Prefix") or (p.get("pathType") == "Prefix" and p.get("path") in (None, "", "/")):
-                    errors.append(f"{where}: 경로 {p.get('path')!r}({p.get('pathType')}) 금지 — 필요한 주소만 연다")
+                if (p.get("path"), p.get("pathType")) not in PUBLIC_PATHS.get(host, set()):
+                    errors.append(f"{where}: {host} {p.get('path')!r}({p.get('pathType')})는 공개 목록(PUBLIC_PATHS)에 없음")
     return errors
 
 
@@ -190,12 +196,44 @@ def check_prod_ingress(docs):
 SHA_TAG = re.compile(r":[0-9a-f]{40}@sha256:[0-9a-f]{64}$")
 
 
+# 직접 만든 앱이 만들 수 있는 종류. 아는 것만 허용해야 새 종류가 검사를 비켜 가지 않는다.
+# 더 필요하면 그 종류가 무엇을 여는지 확인하고, 검사를 붙인 뒤 여기에 넣는다
+APP_KINDS = {"Namespace", "Deployment", "Service", "NetworkPolicy"}
+# 서비스 앱이 쓰면 안 되는 네임스페이스
+PLATFORM_NAMESPACES = {"argocd", "monitoring", "cloudflared", "default", "kube-system", "kube-public", "kube-node-lease"}
+
+
+def check_kinds(docs, allowed):
+    return [f"허용하지 않은 종류: {d.get('kind')}/{(d.get('metadata') or {}).get('name')}" for d in docs if d.get("kind") not in allowed]
+
+
+def check_namespace(docs):
+    """Namespace 하나를 앱 리소스로 포함(앱을 지우면 finalizer가 함께 정리)하고, 그 밖으로 나가지 않는다"""
+    names = [d["metadata"]["name"] for d in docs if d.get("kind") == "Namespace"]
+    if len(names) != 1:
+        return [f"Namespace 리소스는 하나여야 함 (지금 {len(names)}개. CreateNamespace로 만든 네임스페이스는 앱을 지워도 남음)"]
+    return [f"{d['kind']}/{d['metadata']['name']}: 다른 네임스페이스({d['metadata']['namespace']})에 만들 수 없음"
+            for d in docs if (d.get("metadata") or {}).get("namespace") not in (None, names[0])]
+
+
+def check_node_access(docs):
+    """노드의 네트워크·포트·프로세스·폴더를 쓰면 NetworkPolicy와 공개 검사를 비켜 간다"""
+    errors = []
+    for w in workloads(docs):
+        pod, name = w["spec"]["template"]["spec"], w["metadata"]["name"]
+        errors += [f"{name}: {key} 금지" for key in ("hostNetwork", "hostPID", "hostIPC") if pod.get(key)]
+        errors += [f"{name}: hostPath 볼륨 금지" for v in pod.get("volumes") or [] if "hostPath" in v]
+        errors += [f"{name}/{c['name']}: hostPort 금지" for c in containers(w) for p in c.get("ports") or [] if p.get("hostPort")]
+    return errors
+
+
 def check_app(docs, chaos):
-    """직접 만든 앱(kustomize overlay 렌더링 결과): 메모리 제한, 컨테이너 보안 설정, 이미지 태그는 커밋 SHA,
-    Namespace를 앱 리소스로 포함(앱을 지우면 finalizer가 함께 정리), chaos는 lab에서만"""
-    errors = check_resources(docs) + check_isolation_policy(docs) + check_traefik_allowed(docs)
-    if not any(d.get("kind") == "Namespace" for d in docs):
-        errors.append("Namespace 리소스 없음 (CreateNamespace로 만든 네임스페이스는 앱을 지워도 남음)")
+    """직접 만든 앱(kustomize overlay 렌더링 결과): 허용한 종류만, 자기 네임스페이스 안에서만, 노드 접근 금지,
+    메모리 제한, 컨테이너 보안 설정, 이미지 태그는 커밋 SHA, 접속 제한, chaos는 lab에서만"""
+    errors = (check_kinds(docs, APP_KINDS | (set() if chaos else {"Ingress"})) + check_namespace(docs) + check_node_access(docs)
+              + check_resources(docs) + check_isolation_policy(docs) + check_app_policy(docs))
+    errors += [f"Namespace/{d['metadata']['name']}: 플랫폼 네임스페이스라 앱이 쓸 수 없음" for d in docs
+               if d.get("kind") == "Namespace" and d["metadata"]["name"] in PLATFORM_NAMESPACES]
     for w in workloads(docs):
         pod = w["spec"]["template"]["spec"]
         for c in containers(w):
@@ -209,7 +247,7 @@ def check_app(docs, chaos):
                 errors.append(f"{where}: 이미지는 40자 커밋 SHA 태그 + sha256 digest ({c.get('image')})")
             env = {e["name"]: e.get("value") for e in c.get("env", [])}
             on = env.get("CHAOS_ENABLED") == "true"
-            if on and not chaos:
+            if not chaos and "CHAOS_ENABLED" in env and env["CHAOS_ENABLED"] != "false":  # 참조(valueFrom)면 값을 알 수 없어 막는다
                 errors.append(f"{where}: prod에서는 CHAOS_ENABLED가 꺼져 있어야 함")
             if chaos and not on:
                 errors.append(f"{where}: lab에서는 CHAOS_ENABLED=true 필요")
@@ -219,8 +257,9 @@ def check_app(docs, chaos):
 
 # --- cloudflared (7단계 설계 §3.6·§3.8) ---
 VERSION_DIGEST = re.compile(r":\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
-# 인터넷(0.0.0.0/0)으로 나가는 규칙에서 빼야 하는 대역: 파드·서비스, 사설망(노드 주소), Tailscale
-PRIVATE_NETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")]
+# 인터넷(0.0.0.0/0)으로 나가는 규칙에서 빼야 하는 대역: 파드·서비스, 사설망(노드 주소), Tailscale, 링크 로컬
+PRIVATE_NETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
+                                                       "169.254.0.0/16")]
 
 
 def reaches_private(block):
@@ -254,27 +293,78 @@ TRAEFIK_NAMESPACE = {"kubernetes.io/metadata.name": "kube-system"}
 TRAEFIK_POD = {"app.kubernetes.io/name": "traefik"}
 
 
-def selects(selector, labels):
-    """라벨 선택자가 이 라벨을 고르는지 (matchLabels, matchExpressions의 In만 — 우리가 쓰는 범위)"""
-    if any(labels.get(k) != v for k, v in (selector.get("matchLabels") or {}).items()):
+def picks_exactly(selector, labels):
+    """라벨 선택자가 정확히 이 라벨만 요구하는지 (빈 선택자 = 전부, 더 넓은 선택자는 거부)"""
+    want = {(k, (v,)) for k, v in labels.items()}
+    got = {(k, (v,)) for k, v in ((selector or {}).get("matchLabels") or {}).items()}
+    for e in (selector or {}).get("matchExpressions") or []:
+        got.add((e["key"], tuple(e.get("values") or ()) if e["operator"] == "In" else (e["operator"],)))
+    return got == want
+
+
+def is_peer(peer, namespace, pod_labels):
+    """출처·대상이 정확히 그 네임스페이스의 그 파드인지. pod_labels가 None이면 네임스페이스 전체"""
+    if set(peer) != ({"namespaceSelector"} if pod_labels is None else {"namespaceSelector", "podSelector"}):
         return False
-    return all(e["operator"] == "In" and labels.get(e["key"]) in e["values"] for e in selector.get("matchExpressions") or [])
+    return picks_exactly(peer["namespaceSelector"], namespace) and (pod_labels is None or picks_exactly(peer["podSelector"], pod_labels))
 
 
-def check_traefik_allowed(docs):
-    """접속 제한이 Traefik까지 막으면 사이트가 열리지 않는다"""
-    peers = [f for d in docs if d.get("kind") == "NetworkPolicy"
-             for r in d["spec"].get("ingress") or [] for f in r.get("from") or []]
-    if any("namespaceSelector" in f and selects(f["namespaceSelector"], TRAEFIK_NAMESPACE)
-           and selects(f.get("podSelector") or {}, TRAEFIK_POD) for f in peers):
-        return []
-    return ["NetworkPolicy: Traefik(kube-system)에서 들어오는 요청이 막혀 있음 — 라벨이 렌더링에서 바뀌지 않았는지 확인"]
+def policy_rules(docs, direction):
+    """모든 정책의 규칙 (허용은 정책끼리 합쳐진다)"""
+    return [r for d in docs if d.get("kind") == "NetworkPolicy" for r in d["spec"].get(direction) or []]
+
+
+def check_app_policy(docs):
+    """앱에는 Traefik만 들어오고, 앱은 아무 데로도 나가지 않는다"""
+    errors = []
+    peers = [f for r in policy_rules(docs, "ingress") for f in r.get("from") or []]
+    allowed = [is_peer(f, TRAEFIK_NAMESPACE, TRAEFIK_POD) for f in peers]
+    if not any(allowed):
+        errors.append("NetworkPolicy: Traefik(kube-system)에서 들어오는 요청이 막혀 있음 — 라벨이 렌더링에서 바뀌지 않았는지 확인")
+    if not all(allowed):
+        errors.append("NetworkPolicy: 들어오는 출처는 Traefik 파드만 (더 넓거나 다른 출처가 있음)")
+    if policy_rules(docs, "egress"):
+        errors.append("NetworkPolicy: 앱은 밖으로 나가지 않는 것이 기본 — 필요하면 대상·포트를 정해 검사기에 먼저 추가")
+    return errors
+
+
+def ports_of(rule):
+    """포트 목록을 비교할 수 있는 모양으로. 범위(endPort)나 그 밖의 설정이 있으면 어느 기대값과도 같지 않다"""
+    return {(p.get("protocol", "TCP"), p.get("port"), *(k for k in p if k not in ("protocol", "port"))) for p in rule.get("ports") or []}
+
+
+def is_internet(peer):
+    return set(peer) == {"ipBlock"} and peer["ipBlock"]["cidr"] == "0.0.0.0/0"
+
+
+# cloudflared가 쓸 수 있는 길 전부: (방향, 상대, 포트). 정확히 이것과 같아야 한다
+CLOUDFLARED_RULES = (
+    ("ingress", "monitoring(지표 수집)", lambda p: is_peer(p, {"kubernetes.io/metadata.name": "monitoring"}, None), {("TCP", 2000)}),
+    ("egress", "DNS", lambda p: is_peer(p, TRAEFIK_NAMESPACE, {"k8s-app": "kube-dns"}), {("UDP", 53), ("TCP", 53)}),
+    ("egress", "Traefik", lambda p: is_peer(p, TRAEFIK_NAMESPACE, TRAEFIK_POD), {("TCP", 8000)}),
+    ("egress", "Cloudflare", is_internet, {("UDP", 7844), ("TCP", 7844), ("TCP", 443)}),
+)
+
+
+def check_cloudflared_policy(docs):
+    errors = []
+    for direction, side in (("ingress", "from"), ("egress", "to")):
+        want = [r for r in CLOUDFLARED_RULES if r[0] == direction]
+        found = set()
+        for rule in policy_rules(docs, direction):
+            peers = rule.get(side) or []
+            name = next((n for _, n, match, ports in want
+                         if peers and all(match(p) for p in peers) and ports_of(rule) == ports), None)
+            if name is None:
+                errors.append(f"NetworkPolicy: cloudflared {direction}에 정해지지 않은 규칙: {rule}")
+            found.add(name)
+        errors += [f"NetworkPolicy: cloudflared {direction} {n} 규칙이 없거나 다름" for _, n, _, _ in want if n not in found]
+    return errors
 
 
 def check_cloudflared(docs):
-    errors = check_resources(docs) + check_no_public(docs) + check_isolation_policy(docs)
-    if not any(d.get("kind") == "Namespace" for d in docs):
-        errors.append("Namespace 리소스 없음")
+    errors = (check_kinds(docs, APP_KINDS) + check_namespace(docs) + check_node_access(docs) + check_resources(docs)
+              + check_no_public(docs) + check_isolation_policy(docs) + check_cloudflared_policy(docs))
     for w in workloads(docs):
         name, pod = w["metadata"]["name"], w["spec"]["template"]["spec"]
         if ((w["spec"].get("strategy") or {}).get("rollingUpdate") or {}).get("maxUnavailable") != 0:
@@ -298,17 +388,65 @@ FINALIZER = "resources-finalizer.argocd.argoproj.io"
 PROTECTED_APPS = {"argocd", "root", "monitoring"}
 
 
+HOMELAB_REPO = "https://github.com/June21621/homelab.git"
+CLUSTER = "https://kubernetes.default.svc"
+# 플랫폼 앱: 네임스페이스, 이 repo에서 읽는 폴더, Helm 차트(저장소, 이름). 여기 적힌 폴더·차트는 verify-argocd.sh가 렌더링해 검사한다
+PLATFORM_APPS = {
+    "root": ("argocd", "gitops/root", None),
+    "argocd": ("argocd", None, ("https://argoproj.github.io/argo-helm", "argo-cd")),
+    "cloudflared": ("cloudflared", "gitops/platform/cloudflared", None),
+    "monitoring": ("monitoring", "gitops/platform/monitoring",
+                   ("https://prometheus-community.github.io/helm-charts", "kube-prometheus-stack")),
+}
+# 서비스 앱이 읽을 수 있는 폴더. verify-argocd.sh가 같은 모양의 폴더를 모두 찾아 검사한다
+SERVICE_PATH = re.compile(r"gitops/apps/[a-z0-9-]+/overlays/(prod|lab)")
+
+
+def source_ok(name, src):
+    """검사하는 폴더·차트만 읽고, 검사하지 않는 값(앱 정의 안의 values·kustomize 설정)은 쓰지 않는지"""
+    _, path, chart = PLATFORM_APPS.get(name, (None, None, None))
+    if "chart" in src:
+        helm = src.get("helm") or {}
+        return (set(src) == {"repoURL", "chart", "targetRevision", "helm"} and (src["repoURL"], src["chart"]) == chart
+                and set(helm) == {"releaseName", "valueFiles"}
+                and helm["valueFiles"] == [f"$values/gitops/platform/{name}/values.yaml"])
+    if src.get("repoURL") != HOMELAB_REPO or src.get("targetRevision") != "main":
+        return False
+    if set(src) == {"repoURL", "targetRevision", "ref"}:
+        return src["ref"] == "values"
+    if set(src) != {"repoURL", "targetRevision", "path"}:
+        return False
+    return src["path"] == path if name in PLATFORM_APPS else bool(SERVICE_PATH.fullmatch(src["path"]))
+
+
 def check_apps(docs):
-    """gitops/root/의 Application들: 서비스 앱은 Git에서 지우면 리소스까지 정리(finalizer),
-    argocd·root는 정의를 실수로 지워도 ArgoCD가 살아남게(finalizer 금지)"""
+    """gitops/root/에 있는 것은 그대로 클러스터에 적용된다 → 검사하는 곳만 가리키는 Application만.
+    서비스 앱은 Git에서 지우면 리소스까지 정리(finalizer), argocd·root·monitoring은 실수로 지워도 살아남게(finalizer 금지)"""
     errors = []
-    for app in (d for d in docs if d.get("kind") == "Application"):
-        name = app["metadata"]["name"]
+    for app in docs:
+        name = (app.get("metadata") or {}).get("name")
+        if app.get("kind") != "Application":
+            errors.append(f"gitops/root에는 Application만: {app.get('kind')}/{name}")
+            continue
         has = FINALIZER in (app["metadata"].get("finalizers") or [])
         if name in PROTECTED_APPS and has:
             errors.append(f"{name}: {FINALIZER} 금지 (지우면 ArgoCD까지 삭제됨)")
         elif name not in PROTECTED_APPS and not has:
             errors.append(f"{name}: {FINALIZER} 필요 (없으면 앱을 지워도 리소스가 남음)")
+        spec = app.get("spec") or {}
+        if ("source" in spec) == ("sources" in spec):
+            errors.append(f"{name}: source와 sources 중 하나만")
+        for src in spec.get("sources") or [spec.get("source") or {}]:
+            if not source_ok(name, src):
+                errors.append(f"{name}: 검사하지 않는 소스 {src} — 정해진 폴더·차트·values 파일만 (PLATFORM_APPS·SERVICE_PATH)")
+        dest = spec.get("destination") or {}
+        ns = dest.get("namespace")
+        if set(dest) != {"server", "namespace"} or dest["server"] != CLUSTER:
+            errors.append(f"{name}: destination은 이 클러스터({CLUSTER})와 namespace만")
+        if name in PLATFORM_APPS and ns != PLATFORM_APPS[name][0]:
+            errors.append(f"{name}: 네임스페이스는 {PLATFORM_APPS[name][0]}")
+        if name not in PLATFORM_APPS and ns in PLATFORM_NAMESPACES:
+            errors.append(f"{name}: 플랫폼 네임스페이스({ns})에 서비스 앱 금지")
     return errors
 
 
@@ -484,10 +622,16 @@ def check_monitoring(docs):
     return errors + check_alertmanager(alertmanager_config(docs)) + check_no_public(docs)
 
 
+def check_monitoring_extras(docs):
+    """monitoring 앱의 Kustomize 소스(차트 밖): 수집 설정과 알림 규칙만. 비밀값은 check_gitops_tree.py가 본다"""
+    return check_kinds(docs, {"ServiceMonitor", "PrometheusRule"})
+
+
 CHECKS = {
     "argocd": check_argocd,
     "cloudflared": check_cloudflared,
     "monitoring": check_monitoring,
+    "monitoring-extras": check_monitoring_extras,
     "root": check_root,
     "apps": check_apps,
     "app-prod": lambda docs: check_app(docs, chaos=False),
