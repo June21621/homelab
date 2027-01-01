@@ -8,5 +8,5 @@ resources:
   - ./ingress.yaml
 images:
   - name: ghcr.io/june21621/portfolio
-    newTag: "30a5d6eb229c8fed99b68380725fc220ee0f55bf"
-    digest: sha256:77e9112b660b060970eb7176f304c2ed889a2709b254c8364eee9925f97a58e5
+    newTag: "e08f6bbc424f1bbf338f189241ae3538e432f8f6"
+    digest: sha256:3e90a945fb666a7deb86031bd562d8c5d475a6a198c28167b47fca76589f716c
