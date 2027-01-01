@@ -7,12 +7,16 @@
 - Ubuntu Server 24.04 설치, 사용자 `june`, OpenSSH 서버 포함
   - 디스크 설정에서 루트 LV를 디스크 전체로 잡기 (기본값은 100G만 잡힘)
 - 관리 PC 공개키를 `~/.ssh/authorized_keys`에 등록
-- Tailscale 재등록: 관리 콘솔에서 인증 키 생성(태그 `tag:server`, 1회용) →
-  첫 `make host`는 `ansible/inventory/hosts.yml`의 `ansible_host`를 LAN IP(192.168.35.235)로 바꿔 실행 →
-  실행 중 키 입력(또는 `TAILSCALE_AUTHKEY` 환경변수) → 끝나면 새 Tailscale IP로 inventory 갱신
-- Tailscale 버전을 올릴 때도 LAN IP로 실행 (tailscaled 재시작으로 Tailscale 경유 연결이 끊김)
-- AWS 등록: 첫 `make host`는 k3s 설치 전에 "SSM 미등록"으로 **멈추는 것이 정상**이다. 관리 PC에서 `make aws-register`(활성화 교체 화면에서 `yes`)
-  → 다시 `make host`. 백업이 이 등록에서 나오는 임시 자격 증명을 쓰므로 k3s보다 먼저다(ADR 0011). 이미 Online이면 아무것도 하지 않는다
+- 관리 PC를 **유선으로** 연결한다. 무선에서는 공유기가 미니 PC LAN 주소를 막는다.
+  OS를 다시 설치했으면 `ssh-keygen -R 192.168.35.235`로 옛 호스트 키를 지운다
+- Tailscale 재등록:
+  1. 관리 콘솔에서 옛 `kjt-home-server` 기기를 지우고(남아 있으면 새 기기 이름 뒤에 `-1`이 붙음) 인증 키 생성(태그 `tag:server`, 1회용)
+  2. `make host ADDR=192.168.35.235` → 실행 중 키 입력(또는 `TAILSCALE_AUTHKEY` 환경변수)
+  3. "Tailscale 주소가 바뀌었습니다"로 **멈추는 것이 정상**이다. 알려 준 주소를 `ansible/inventory/host_vars/homelab/main.yml`의
+     `tailscale_ip`에 적고 PR. 접속 주소·k3s 인증서·kubeconfig·`verify-k3s.sh`가 이 값을 따라간다
+- Tailscale 버전을 올릴 때도 유선에서 `make host ADDR=192.168.35.235` (tailscaled 재시작으로 Tailscale 경유 연결이 끊김)
+- AWS 등록: 관리 PC에서 `make aws-register`(활성화 교체 화면에서 `yes`) → `make host`. 등록 전에 `make host`를 돌리면
+  k3s 설치 전에 "SSM 미등록"으로 멈춘다. 백업이 이 등록에서 나오는 임시 자격 증명을 쓰므로 k3s보다 먼저다(ADR 0011). 이미 Online이면 새로 등록하지 않는다
 - k3s는 `make host`가 함께 설치한다(토큰은 SOPS 파일에서). 이어서 관리 PC에서 `make kubeconfig` → `make verify-k3s`
 - 클러스터 상태를 S3 백업으로 되돌릴 때: 미니 PC에서 `sudo k3s etcd-snapshot ls`로 이름 확인(또는 관리 PC에서
   `kubectl get etcdsnapshotfiles`) → 관리 PC에서 `make etcd-restore SNAPSHOT=<이름>` → `yes` → **1~2분 뒤 `make verify-k3s`로 확인**
@@ -85,6 +89,9 @@
   2. ci.yaml은 재사용 워크플로를 `secrets: inherit`로 호출(빠지면 environment 시크릿도 못 읽는다)
   3. `gitops/apps/<앱>/` overlay는 처음부터 `newTag`·`digest` 두 줄 형식으로(사람 PR). `gitops/image-sources.yaml`에 앱 추가
   4. 첫 main 빌드 후 GHCR 패키지가 private로 생기므로 Packages → 패키지 → Package settings → Change visibility → Public
+  5. `gitops/apps/<앱>/overlays/`에는 `prod`·`lab`만 둘 수 있고 자동으로 검사된다. CronJob처럼 허용하지 않은 종류나
+     외부 통신이 필요하면 `scripts/check_rendered.py`에 허용과 검사를 먼저 추가한다(별도 PR)
+  6. 공개하려면 `scripts/check_rendered.py`의 `PUBLIC_PATHS` 표에 주소와 경로를 추가한다. 밖에서 무엇을 할 수 있게 되는지 먼저 확인한다
 - 비상: 보호 해제가 꼭 필요할 때. ruleset이 2개다(`main`, `bot-only-bump-branches`). 필요한 쪽만
   1. 로컬에서 `terraform/github/main.tf`의 그 ruleset `enforcement = "disabled"` → `make github-apply`
   2. 작업 → 곧바로 `"active"`로 되돌려 `make github-apply`
@@ -195,6 +202,9 @@
 - 12-25 도메인 `june21621.dev` 구매(Cloudflare Registrar), 계정 2FA, API 토큰 생성
 - 12-28 `make cloudflare-apply`(8개), 12-31 차단 규칙 추가 → `make cloudflared-secret` → 병합(공개)
 - 결과: `docs/verification/2026-12-31-external-observability.md`
+
+### 2027-01-01 (7단계 최종 리뷰 후 수정)
+- `make host`로 CloudWatch Agent 재적용·자격 증명 복사 실패 표시 반영(`changed=3`), 재실행 `changed=0`
 
 ## 3. 남은 수동 작업
 - [ ] 2027-01-04 무렵: 콘솔에서 `homelab-k3s-backup` 액세스 키 삭제 → 정리 PR(SOPS 키 항목, `scripts/init-host-secrets.sh`, host_vars 주석)

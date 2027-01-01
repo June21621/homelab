@@ -1,6 +1,6 @@
 # Tailscale 설치·등록. 이미 로그인된 기기면 등록은 건너뛰고 태그만 검증한다.
 # 주의: Ansible이 Tailscale을 통해 접속 중일 때 버전을 올리면 tailscaled 재시작으로 연결이 끊긴다
-#       → 버전 업그레이드는 inventory를 LAN IP로 바꿔 실행할 것
+#       → 버전 업그레이드는 유선으로 연결한 관리 PC에서 make host ADDR=<LAN IP>로 실행할 것
 
 # 해시 고정: 바꿔치기된 키를 막고, 기존 파일과 비교해 --check에서도 정확히 ok/changed를 보고한다.
 # Tailscale이 키를 교체하면 여기서 실패한다 → 공지 확인 후 해시 갱신
@@ -91,3 +91,20 @@
       Tailscale 태그 누락: 필요 {{ tailscale_tags }}, 현재 {{ tailscale_current_tags }}.
       관리 콘솔 Machines → {{ tailscale_hostname }} → Edit ACL tags에서 추가하세요
   when: tailscale_running | default(false)
+
+# --- 주소 확인 ---
+# 새로 등록하면 Tailscale 주소가 바뀐다. 옛 주소로 k3s 인증서를 만들면 kubectl이 접속하지 못하므로 여기서 멈춘다
+- name: 지금 Tailscale 주소
+  ansible.builtin.command: tailscale ip -4
+  register: tailscale_ip_now
+  check_mode: false
+  changed_when: false
+  failed_when: false
+
+- name: 설정에 적힌 주소와 같은지 확인
+  ansible.builtin.assert:
+    that: tailscale_ip_now.stdout | trim == tailscale_ip
+    fail_msg: >-
+      Tailscale 주소가 바뀌었습니다: 지금 {{ tailscale_ip_now.stdout | default('없음', true) | trim }}, 설정 {{ tailscale_ip }}.
+      ansible/inventory/host_vars/homelab/main.yml의 tailscale_ip를 고치고 다시 실행하세요
+  when: not ansible_check_mode or tailscale_ip_now.rc == 0  # 새 호스트의 --check에는 아직 Tailscale이 없다

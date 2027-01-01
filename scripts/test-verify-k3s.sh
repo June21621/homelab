@@ -48,7 +48,7 @@ monitoring   true   9100"
 kube-system   kube-dns   ClusterIP"
   export S_SNAPS="file:///var/lib/rancher/k3s/server/db/snapshots/a   true   ${fresh}
 s3://bucket/etcd/a   true   ${fresh}"
-  export S_OPEN="100.124.153.34:6443"
+  export TS_IP="100.64.0.1" S_OPEN="100.64.0.1:6443"
 }
 
 pass=0 fail=0

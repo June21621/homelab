@@ -8,7 +8,8 @@ export ANSIBLE_CONFIG := $(CURDIR)/ansible/ansible.cfg
 .PHONY: help workstation hooks lint deps agent host host-check kubeconfig verify-k3s etcd-restore \
 	argocd-bootstrap verify-argocd argocd-ui github-plan github-apply tailscale-plan tailscale-apply aws-plan aws-apply aws-register cloudflare-plan cloudflare-apply cloudflared-secret verify-isolation grafana-ui prometheus-ui alertmanager-ui alert-test
 
-ANSIBLE := cd ansible && ansible-playbook
+# ADDR=<LAN IP>를 주면 Tailscale 대신 그 주소로 접속한다 (재구축 첫 실행, Tailscale 버전 올리기)
+ANSIBLE := cd ansible && ansible-playbook $(if $(ADDR),-e ansible_host=$(ADDR))
 TF_ARGOCD := terraform -chdir=terraform/argocd-bootstrap
 AWS_TFSTATE_PROFILE := homelab-tfstate
 

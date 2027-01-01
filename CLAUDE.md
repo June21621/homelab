@@ -18,7 +18,7 @@ N100 미니 PC를 24시간 돌아가는 **서비스 배포용 GitOps k3s 클러�
 - 네트워크: 유선 `enp3s0` 192.168.35.235 (DHCP, MAC 68:1d:ef:3f:d7:fe, metric 110), `enp1s0` 미사용
   - Wi-Fi `wlp2s0`는 예비 경로(metric 600). 유선 RTL8168h에서 링크 끊김 이력 있음(2026-10-05, 11-26, 12-09~10에 3번). 랜선 접촉 불량 의심, 새 랜선으로 교체(2026-12-11)
   - 관리 PC(Wi-Fi)에서 미니 PC LAN 주소로는 통신 불가(공유기 무선 격리 추정). 관리는 Tailscale로
-- Tailscale: 100.124.153.34, 기기 이름 `kjt-home-server`, `tag:server`(key expiry 꺼짐). Ansible `tailscale` 역할로 관리(1.104.6 고정, 자체 자동 업데이트 끔)
+- Tailscale: 100.124.153.34, 기기 이름 `kjt-home-server`, `tag:server`(key expiry 꺼짐). Ansible `tailscale` 역할로 관리(1.104.6 고정, 자체 자동 업데이트 끔). 주소는 `host_vars`의 `tailscale_ip` 한 곳에만 적음
   - ACL: member→tag:server는 tcp:22·6443·icmp만, member→self 전부. Terraform `terraform/tailscale`로 관리(콘솔에서 고치지 않음)
 - k3s v1.36.5+k3s1 단일 노드 (2026-10-18 설치). kubeconfig는 관리 PC `~/.kube/homelab.yaml`
 - ArgoCD(argo-cd 차트 10.10.5) 자기 관리, 메모리 약 0.5GiB(controller limit 1Gi). 서비스: portfolio prod(https://june21621.dev 공개)·lab(비공개)
@@ -38,8 +38,8 @@ N100 미니 PC를 24시간 돌아가는 **서비스 배포용 GitOps k3s 클러�
 | 서비스 | 고정하지 않음(커넥티드카 등 필요할 때). 추가 = `gitops/apps/<이름>/` + 앱 repo에서 재사용 워크플로 호출 |
 | CI | GitHub Actions 호스티드 러너 → GHCR. 앱 repo의 Actions는 homelab에 이미지 태그 **PR만** 열고, 태그 줄만 바뀐 PR은 경로 검사 통과 시 자동 병합. 쓰기 자격 증명은 GitHub App(단기 토큰). 자동 병합 조건: 필수 검사 `tag-pr-guard`(main 쪽 코드로 실행)·`static-checks`, ruleset은 Terraform(`terraform/github/`), 우회 없음. App `june21621-tag-bump`(Workflows 권한 없음). 태그 PR은 `newTag`·`digest` 두 줄만(이미지는 다이제스트로 배포). 봇은 `bump/**` 브랜치에만 쓸 수 있음(ruleset `bot-only-bump-branches`). App 키는 앱 repo environment `tag-bump`(main만) |
 | CD | 클러스터 안 ArgoCD가 pull. 롤백은 git revert |
-| 외부 노출 | Cloudflare Tunnel(아웃바운드만). 인바운드 포트 없음. **Ingress를 만드는 것 = 인터넷 공개**(ADR 0012). 공개는 portfolio prod의 `/`와 `/assets`만, lab·관리 UI·k3s API는 공개 금지(검사기가 PR에서 막음). 공개하는 앱은 NetworkPolicy 필수. 도메인 `june21621.dev`(Cloudflare Registrar) |
-| 내부 관측 | 경량 kube-prometheus-stack(보존 7일), Alertmanager → Discord(warning·critical, URL은 Secret 파일 경로로만). Grafana는 `make grafana-ui`. k3s 내장 컴포넌트·API SLO 기본 규칙 끔, 직접 만든 규칙은 promtool 테스트(ADR 0010). 안 쓰는 API 히스토그램과 k3s kubelet 중복 수집은 수집 단계에서 drop. 로그 스택(Loki) 없음 |
+| 외부 노출 | Cloudflare Tunnel(아웃바운드만). 인바운드 포트 없음. **Ingress를 만드는 것 = 인터넷 공개**(ADR 0012). 공개는 portfolio prod의 `/`와 `/assets`만, lab·관리 UI·k3s API는 공개 금지. 검사기가 PR에서 허용 목록(`PUBLIC_PATHS`, 앱 리소스 종류)으로 막음 — 실수 방지용이라 검사기를 바꾸는 PR은 사람이 확인. 공개하는 앱은 NetworkPolicy 필수. 도메인 `june21621.dev`(Cloudflare Registrar) |
+| 내부 관측 | 경량 kube-prometheus-stack(보존 7일), Alertmanager → Discord(warning·critical, URL은 Secret 파일 경로로만). Discord 전송이 계속 실패하면 Watchdog 핑을 멈춰 healthchecks.io 이메일로 알림. Grafana는 `make grafana-ui`. k3s 내장 컴포넌트·API SLO 기본 규칙 끔, 직접 만든 규칙은 promtool 테스트(ADR 0010). 안 쓰는 API 히스토그램과 k3s kubelet 중복 수집은 수집 단계에서 drop. 로그 스택(Loki) 없음 |
 | 외부 관측 | 호스트에 CloudWatch Agent + SSM 하이브리드 활성화. 노드 지표 7개, 알람은 하트비트 1개만(TreatMissingData=breaching) → SNS 이메일, 감지 약 8분 30초. 월 $5 이하. SSM은 인증에만 쓰고 명령 통로는 IAM에서 막음(ADR 0011) |
 | 감시자 감시 | Alertmanager Watchdog → healthchecks.io (dead man's switch). 끊기면 **이메일**(Discord 아님), 감지 약 15분 |
 | 시크릿 | SOPS + age로 확정(ADR 0003). 호스트는 Ansible `community.sops`가 관리 PC에서 복호화해 전달, 클러스터는 ArgoCD KSOPS + **클러스터 전용 age 키**(`gitops/`만 풀 수 있음, ADR 0008) |
@@ -108,6 +108,7 @@ homelab/
    - 결과: 정지 8분 30초 뒤 이메일, 복구 2분 30초(2026-12-16). 백업을 장기 키에서 임시 자격 증명으로 전환(2026-12-19).
      june21621.dev 공개, 열린 주소는 `/`·`/assets`뿐, 공개한 파드에서 안쪽 접속 시도 23개 판정 통과(2026-12-31,
      `docs/verification/2026-12-31-external-observability.md`). ADR 0011·0012
+   - 최종 리뷰에서 나온 문제 수정(2027-01-01): 실패한 백업 기록을 성공으로 세던 알림, 새 OS에서 멈추던 역할, 검사기 우회
 7.5 **Argo Workflows + 수집 파이프라인(suyu)** — 정해진 시각에 도는 배치 작업을 클러스터에서 실행. ArgoCD 앱으로 설치, UI는 비공개(검사기 금지 목록에 추가)
    - 시작 조건: suyu 파이프라인을 실제 데이터로 1회 실행, Dockerfile, 재사용 빌드 워크플로 호출
    - 확인: 예약 실행 성공, 실패 시 Discord 알림, 기반 컴포넌트 메모리 예산(4GB 안팎) 유지

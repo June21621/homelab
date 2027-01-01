@@ -13,8 +13,11 @@
 - **Cloudflare Tunnel.** 클러스터 안 cloudflared가 바깥으로 연결을 열고, 방문자 요청은 그 연결로 들어온다. 인바운드 포트는 0개다
 - **Tunnel 규칙은 한 줄**(전부 Traefik으로)이다. 어느 주소가 어느 앱으로 가는지는 앱의 Ingress가 정한다.
   그래서 **Ingress를 만드는 것이 곧 공개**이고, 공개 여부가 Git PR 한 곳에서 보인다
-- **검사기가 PR에서 강제한다**(`scripts/check_rendered.py`): ArgoCD·모니터링·lab은 Ingress 등 공개 리소스 금지,
-  prod는 정해진 도메인의 정해진 경로만(`/` 전체를 여는 Prefix, Host 없는 규칙 금지)
+- **검사기가 PR에서 막는다**(`scripts/check_rendered.py`·`check_gitops_tree.py`): 아는 것만 허용한다.
+  - 열 수 있는 주소는 `PUBLIC_PATHS` 표에 적힌 도메인과 경로뿐이다. ArgoCD·모니터링·lab은 공개 리소스 금지
+  - 앱은 정해진 종류의 리소스만 자기 네임스페이스에 만들고, 노드의 네트워크·포트·폴더를 쓰지 못한다
+  - `gitops/root`에는 검사하는 폴더와 차트를 가리키는 Application만 둔다. 새 앱 폴더는 자동으로 검사한다
+  - 실수를 막는 장치다. PR이 검사기 자체를 바꾸면 막지 못하므로 `scripts/check_*`가 바뀌는 PR은 사람이 본다
 - **막는 벽은 세 겹**이고, 한 겹이 뚫려도 다음 겹이 남는다
 
 | 벽 | 막는 것 |
