@@ -8,6 +8,7 @@ generators:
   - ./ksops-generator.yaml
 # 직접 만든 알림 규칙. 테스트(rules/tests/)는 scripts/check-prom-rules.sh가 PR 단계에서 돌린다
 resources:
+  - ./argo-workflows-servicemonitor.yaml
   - ./argocd-servicemonitors.yaml
   - ./cloudflared-servicemonitor.yaml
   - ./rules/alertmanager.yaml

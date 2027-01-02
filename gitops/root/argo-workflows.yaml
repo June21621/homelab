@@ -1,0 +1,39 @@
+# 정해진 시각에 도는 배치 작업 관리자(Argo Workflows). 7.5단계 설계: docs/superpowers/specs/2027-01-02-step7.5-argo-workflows-design.md
+# ArgoCD와 이름만 비슷한 다른 도구다. ArgoCD가 이 앱(프로그램과 작업 정의)을 설치하고, 작업 실행은 Argo Workflows가 한다
+# 소스 셋: ① 차트 ② values를 읽을 homelab repo 참조 ③ gitops/platform/argo-workflows(네임스페이스·계정·네트워크·작업 정의)
+# 업그레이드 = 아래 차트 targetRevision을 바꾸는 PR.
+#
+# finalizer를 달지 않는다: 이 파일을 지우거나 이름을 바꾸는 순간 CRD와 함께 모든 작업 정의와 실행 기록이 지워진다 (§3.1)
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-workflows
+  namespace: argocd
+spec:
+  project: default
+  sources:
+    - repoURL: https://argoproj.github.io/argo-helm
+      chart: argo-workflows
+      targetRevision: 2.0.22   # 2026-12-14. Argo Workflows v4.1.7(2026-11-25)
+      helm:
+        releaseName: argo-workflows
+        valueFiles:
+          - $values/gitops/platform/argo-workflows/values.yaml
+    - repoURL: https://github.com/June21621/homelab.git
+      targetRevision: main
+      ref: values
+    - repoURL: https://github.com/June21621/homelab.git
+      targetRevision: main
+      path: gitops/platform/argo-workflows
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: data-workflows
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      # 차트 CRD가 커서(최대 약 660KB) 일반 apply의 annotation 한도(256KiB)를 넘는다
+      - ServerSideApply=true
+      # 첫 설치 때 WorkflowTemplate CRD가 아직 없어 사전 검사(dry-run)가 실패한다
+      - SkipDryRunOnMissingResource=true

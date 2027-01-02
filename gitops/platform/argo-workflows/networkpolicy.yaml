@@ -1,0 +1,45 @@
+# 기본은 모두 막고 필요한 것만 연다. 허용 목록은 scripts/check_rendered.py의 ARGO_RULES와 정확히 같아야 한다
+# 관리 화면은 들어오는 길이 없다. make workflows-ui(port-forward)는 노드를 거쳐 파드 안으로 직접 들어간다
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default
+spec:
+  podSelector: {} # Argo 자신과 모든 작업 파드
+  policyTypes: [Ingress, Egress]
+  egress:
+    # 클러스터 DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # 쿠버네티스 API. 서비스 주소가 아니라 실제 주소(노드)를 적어야 한다. 노드 주소가 바뀌면 여기도 바꾼다
+    - to:
+        - ipBlock:
+            cidr: 192.168.35.235/32
+      ports:
+        - {protocol: TCP, port: 6443}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: controller-metrics
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: argo-workflows-workflow-controller
+  policyTypes: [Ingress]
+  ingress:
+    # Prometheus 지표 수집만
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - {protocol: TCP, port: 9090}
