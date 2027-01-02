@@ -1,0 +1,43 @@
+# 배치 작업(Argo Workflows) 감시 (7.5단계 설계 §3.5). 성공은 알리지 않는다
+# 지표는 argo-workflows-servicemonitor.yaml이 controller에서 수집한다
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: workflows
+  namespace: monitoring
+spec:
+  groups:
+    - name: homelab.workflows
+      rules:
+        - alert: WorkflowFailed
+          # 카운터는 첫 실패 때 값 1로 처음 생긴다. increase()는 이 첫 표본을 못 보므로
+          # "10분 전에는 없던 실패 시계열"도 함께 잡는다(argocd.yaml의 ArgoCDSyncFailed와 같은 방식)
+          expr: |
+            sum by (namespace, phase) (
+              increase(argo_workflows_total_count{phase=~"Failed|Error"}[10m]) > 0
+              or
+              (argo_workflows_total_count{phase=~"Failed|Error"} unless argo_workflows_total_count{phase=~"Failed|Error"} offset 10m)
+            )
+          labels:
+            severity: warning
+          annotations:
+            summary: "배치 작업 실패 ({{ $labels.namespace }}, {{ $labels.phase }})"
+            description: make workflows-ui에서 실패한 단계의 로그를 본다. 직접 중지한 작업도 실패로 센다.
+        - alert: WorkflowRunningLong
+          # 승인 대기(suspend)도 Running이다. 승인을 잊지 않게 하는 알림이기도 하다
+          expr: sum by (namespace) (argo_workflows_gauge{phase="Running"}) > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "배치 작업이 30분 넘게 끝나지 않음 ({{ $labels.namespace }})"
+            description: make workflows-ui에서 승인 대기인지 먼저 확인한다. 맞으면 이유를 보고 RESUME(계속) 또는 STOP(중지)을 누른다.
+        - alert: WorkflowControllerDown
+          # 응답이 없을 때(up 0)와 수집 대상이 아예 사라졌을 때를 함께 잡는다
+          expr: absent(up{namespace="data-workflows", job="argo-workflows-workflow-controller"} == 1)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Argo Workflows controller가 10분 넘게 응답 없음
+            description: 예약한 배치 작업이 시작되지 않는다. kubectl -n data-workflows get pods로 파드 상태를 본다.

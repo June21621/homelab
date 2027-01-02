@@ -1,0 +1,124 @@
+# Argo Workflows 알림 테스트 (promtool test rules)
+# argo_workflows_total_count: 각 상태가 된 횟수. 그 상태가 처음 생길 때 값 1로 나타난다(2027-01-02 실측)
+# argo_workflows_gauge: 지금 그 상태인 작업 수. 승인 대기도 Running으로 센다
+rule_files: [workflows.yaml]
+evaluation_interval: 1m
+tests:
+  - name: 실패 횟수가 늘면 알림, 10분 뒤 조용
+    interval: 1m
+    input_series:
+      - series: 'argo_workflows_total_count{namespace="data-workflows",phase="Failed"}'
+        values: '1x20 2x30'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: WorkflowFailed
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: WorkflowFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: data-workflows, phase: Failed }
+            exp_annotations:
+              summary: "배치 작업 실패 (data-workflows, Failed)"
+              description: make workflows-ui에서 실패한 단계의 로그를 본다. 직접 중지한 작업도 실패로 센다.
+      - eval_time: 35m
+        alertname: WorkflowFailed
+        exp_alerts: []
+
+  - name: Error가 값 1로 처음 생겨도 알림
+    interval: 1m
+    input_series:
+      - series: 'argo_workflows_total_count{namespace="data-workflows",phase="Error"}'
+        values: '_x20 1x30'
+    alert_rule_test:
+      - eval_time: 22m
+        alertname: WorkflowFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: data-workflows, phase: Error }
+            exp_annotations:
+              summary: "배치 작업 실패 (data-workflows, Error)"
+              description: make workflows-ui에서 실패한 단계의 로그를 본다. 직접 중지한 작업도 실패로 센다.
+      - eval_time: 35m
+        alertname: WorkflowFailed
+        exp_alerts: []
+
+  - name: 성공만 늘고 실패는 오래된 것뿐이면 조용
+    interval: 1m
+    input_series:
+      - series: 'argo_workflows_total_count{namespace="data-workflows",phase="Succeeded"}'
+        values: '0+1x40'
+      - series: 'argo_workflows_total_count{namespace="data-workflows",phase="Failed"}'
+        values: '3x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: WorkflowFailed
+        exp_alerts: []
+
+  - name: 30분 넘게 진행 중이면 알림
+    interval: 1m
+    input_series:
+      - series: 'argo_workflows_gauge{namespace="data-workflows",phase="Running"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: WorkflowRunningLong
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: WorkflowRunningLong
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: data-workflows }
+            exp_annotations:
+              summary: "배치 작업이 30분 넘게 끝나지 않음 (data-workflows)"
+              description: make workflows-ui에서 승인 대기인지 먼저 확인한다. 맞으면 이유를 보고 RESUME(계속) 또는 STOP(중지)을 누른다.
+
+  - name: 20분 만에 끝나면 조용
+    interval: 1m
+    input_series:
+      - series: 'argo_workflows_gauge{namespace="data-workflows",phase="Running"}'
+        values: '1x19 0x40'
+    alert_rule_test:
+      - eval_time: 31m
+        alertname: WorkflowRunningLong
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: WorkflowRunningLong
+        exp_alerts: []
+
+  - name: controller가 응답하지 않으면 10분 뒤 알림
+    interval: 1m
+    input_series:
+      - series: 'up{namespace="data-workflows",job="argo-workflows-workflow-controller"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: WorkflowControllerDown
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: WorkflowControllerDown
+        exp_alerts: &down
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: Argo Workflows controller가 10분 넘게 응답 없음
+              description: 예약한 배치 작업이 시작되지 않는다. kubectl -n data-workflows get pods로 파드 상태를 본다.
+
+  - name: controller 수집 대상이 아예 없어도 10분 뒤 알림
+    interval: 1m
+    input_series:
+      - series: 'up{namespace="monitoring",job="prometheus"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: WorkflowControllerDown
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: WorkflowControllerDown
+        exp_alerts: *down
+
+  - name: controller가 정상이면 조용
+    interval: 1m
+    input_series:
+      - series: 'up{namespace="data-workflows",job="argo-workflows-workflow-controller"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: WorkflowControllerDown
+        exp_alerts: []

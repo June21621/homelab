@@ -16,4 +16,5 @@ resources:
   - ./rules/backup.yaml
   - ./rules/cloudflared.yaml
   - ./rules/node.yaml
+  - ./rules/workflows.yaml
   - ./rules/workloads.yaml
