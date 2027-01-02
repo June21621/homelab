@@ -200,7 +200,7 @@ SHA_TAG = re.compile(r":[0-9a-f]{40}@sha256:[0-9a-f]{64}$")
 # 더 필요하면 그 종류가 무엇을 여는지 확인하고, 검사를 붙인 뒤 여기에 넣는다
 APP_KINDS = {"Namespace", "Deployment", "Service", "NetworkPolicy"}
 # 서비스 앱이 쓰면 안 되는 네임스페이스
-PLATFORM_NAMESPACES = {"argocd", "monitoring", "cloudflared", "default", "kube-system", "kube-public", "kube-node-lease"}
+PLATFORM_NAMESPACES = {"argocd", "monitoring", "cloudflared", "data-workflows", "default", "kube-system", "kube-public", "kube-node-lease"}
 
 
 def check_kinds(docs, allowed):
@@ -346,25 +346,27 @@ CLOUDFLARED_RULES = (
 )
 
 
-def check_cloudflared_policy(docs):
+def check_policy_rules(docs, label, rules):
+    """모든 정책의 규칙을 합친 것이 rules와 정확히 같은지 (더 넓어도, 빠져도 오류)"""
     errors = []
     for direction, side in (("ingress", "from"), ("egress", "to")):
-        want = [r for r in CLOUDFLARED_RULES if r[0] == direction]
+        want = [r for r in rules if r[0] == direction]
         found = set()
         for rule in policy_rules(docs, direction):
             peers = rule.get(side) or []
             name = next((n for _, n, match, ports in want
                          if peers and all(match(p) for p in peers) and ports_of(rule) == ports), None)
             if name is None:
-                errors.append(f"NetworkPolicy: cloudflared {direction}에 정해지지 않은 규칙: {rule}")
+                errors.append(f"NetworkPolicy: {label} {direction}에 정해지지 않은 규칙: {rule}")
             found.add(name)
-        errors += [f"NetworkPolicy: cloudflared {direction} {n} 규칙이 없거나 다름" for _, n, _, _ in want if n not in found]
+        errors += [f"NetworkPolicy: {label} {direction} {n} 규칙이 없거나 다름" for _, n, _, _ in want if n not in found]
     return errors
 
 
 def check_cloudflared(docs):
     errors = (check_kinds(docs, APP_KINDS) + check_namespace(docs) + check_node_access(docs) + check_resources(docs)
-              + check_no_public(docs) + check_isolation_policy(docs) + check_cloudflared_policy(docs))
+              + check_no_public(docs) + check_isolation_policy(docs)
+              + check_policy_rules(docs, "cloudflared", CLOUDFLARED_RULES))
     for w in workloads(docs):
         name, pod = w["metadata"]["name"], w["spec"]["template"]["spec"]
         if ((w["spec"].get("strategy") or {}).get("rollingUpdate") or {}).get("maxUnavailable") != 0:
@@ -385,7 +387,8 @@ def check_cloudflared(docs):
 FINALIZER = "resources-finalizer.argocd.argoproj.io"
 # finalizer를 달면 안 되는 플랫폼 앱. argocd·root: 지우면 ArgoCD 자신이 통째로 삭제됨.
 # monitoring: 지우면 prometheus-operator CRD와 함께 모든 ServiceMonitor·PrometheusRule·지표 데이터가 사라짐 (6단계 §3.2)
-PROTECTED_APPS = {"argocd", "root", "monitoring"}
+# argo-workflows: 지우면 CRD와 함께 모든 작업 정의와 실행 기록이 사라짐 (7.5단계 §3.1)
+PROTECTED_APPS = {"argocd", "root", "monitoring", "argo-workflows"}
 
 
 HOMELAB_REPO = "https://github.com/June21621/homelab.git"
@@ -397,6 +400,8 @@ PLATFORM_APPS = {
     "cloudflared": ("cloudflared", "gitops/platform/cloudflared", None),
     "monitoring": ("monitoring", "gitops/platform/monitoring",
                    ("https://prometheus-community.github.io/helm-charts", "kube-prometheus-stack")),
+    "argo-workflows": ("data-workflows", "gitops/platform/argo-workflows",
+                       ("https://argoproj.github.io/argo-helm", "argo-workflows")),
 }
 # 서비스 앱이 읽을 수 있는 폴더. verify-argocd.sh가 같은 모양의 폴더를 모두 찾아 검사한다
 SERVICE_PATH = re.compile(r"gitops/apps/[a-z0-9-]+/overlays/(prod|lab)")
@@ -421,7 +426,7 @@ def source_ok(name, src):
 
 def check_apps(docs):
     """gitops/root/에 있는 것은 그대로 클러스터에 적용된다 → 검사하는 곳만 가리키는 Application만.
-    서비스 앱은 Git에서 지우면 리소스까지 정리(finalizer), argocd·root·monitoring은 실수로 지워도 살아남게(finalizer 금지)"""
+    서비스 앱은 Git에서 지우면 리소스까지 정리(finalizer), PROTECTED_APPS는 실수로 지워도 살아남게(finalizer 금지)"""
     errors = []
     for app in docs:
         name = (app.get("metadata") or {}).get("name")
@@ -430,7 +435,7 @@ def check_apps(docs):
             continue
         has = FINALIZER in (app["metadata"].get("finalizers") or [])
         if name in PROTECTED_APPS and has:
-            errors.append(f"{name}: {FINALIZER} 금지 (지우면 ArgoCD까지 삭제됨)")
+            errors.append(f"{name}: {FINALIZER} 금지 (지우면 CRD·데이터나 ArgoCD까지 삭제됨)")
         elif name not in PROTECTED_APPS and not has:
             errors.append(f"{name}: {FINALIZER} 필요 (없으면 앱을 지워도 리소스가 남음)")
         spec = app.get("spec") or {}
@@ -627,8 +632,168 @@ def check_monitoring_extras(docs):
     return check_kinds(docs, {"ServiceMonitor", "PrometheusRule"})
 
 
+# --- Argo Workflows (7.5단계 설계 §3) ---
+ARGO_NAMESPACE = "data-workflows"
+# 쿠버네티스 API의 실제 주소(= 노드). NetworkPolicy는 서비스 주소가 아니라 이 주소를 본다. verify-k3s.sh의 LAN_IP와 같아야 한다
+NODE_API = "192.168.35.235/32"
+ARGO_CHART_KINDS = {"ServiceAccount", "ConfigMap", "CustomResourceDefinition", "Role", "RoleBinding", "Service", "Deployment"}
+ARGO_EXTRA_KINDS = {"Namespace", "ServiceAccount", "Role", "RoleBinding", "NetworkPolicy", "WorkflowTemplate", "CronWorkflow"}
+ARGO_CONTROLLER = {"app.kubernetes.io/name": "argo-workflows-workflow-controller"}
+ARGO_RULES = (
+    ("ingress", "monitoring(지표 수집)", lambda p: is_peer(p, {"kubernetes.io/metadata.name": "monitoring"}, None), {("TCP", 9090)}),
+    ("egress", "DNS", lambda p: is_peer(p, TRAEFIK_NAMESPACE, {"k8s-app": "kube-dns"}), {("UDP", 53), ("TCP", 53)}),
+    ("egress", "쿠버네티스 API", lambda p: p == {"ipBlock": {"cidr": NODE_API}}, {("TCP", 6443)}),
+)
+# 직접 만든 계정의 권한 전부. 정확히 이것과 같아야 한다. runner: 작업 파드(결과 보고만), operator: 관리 화면
+ARGO_ROLES = {
+    "workflow-runner": {("argoproj.io", "workflowtaskresults"): {"create", "patch"}},
+    "workflow-operator": {
+        ("argoproj.io", "workflows"): {"get", "list", "watch", "create", "update", "patch"},
+        ("argoproj.io", "workflowtemplates"): {"get", "list", "watch"},
+        ("argoproj.io", "cronworkflows"): {"get", "list", "watch"},
+        ("", "pods"): {"get", "list", "watch"},
+        ("", "pods/log"): {"get"},
+        ("", "events"): {"get", "list", "watch"},
+    },
+}
+# 작업 정의에 쓸 수 있는 설정. 아는 것만 허용한다 — 재시도·노드 폴더·podSpecPatch·script는 여기 없어서 막힌다
+TEMPLATE_SPEC_KEYS = {"entrypoint", "serviceAccountName", "arguments", "synchronization", "securityContext", "ttlStrategy", "templates"}
+TEMPLATE_KEYS = {"name", "inputs", "steps", "container", "suspend", "activeDeadlineSeconds"}
+STEP_KEYS = {"name", "template", "arguments", "when", "continueOn"}
+STEP_CONTAINER_KEYS = {"image", "imagePullPolicy", "command", "args", "env", "resources", "securityContext"}
+
+
+def check_argo_workflows(docs):
+    """차트 렌더링 결과: 권한은 네임스페이스 안에서만, 화면은 비공개·토큰 로그인, Git의 템플릿만 실행"""
+    errors = check_kinds(docs, ARGO_CHART_KINDS) + check_resources(docs) + check_node_access(docs) + check_no_public(docs)
+    errors += [f"{d['kind']}/{d['metadata']['name']}: 네임스페이스는 {ARGO_NAMESPACE} (지금 {d['metadata']['namespace']})"
+               for d in docs if (d.get("metadata") or {}).get("namespace") not in (None, ARGO_NAMESPACE)]
+    for w in workloads(docs):
+        name = w["metadata"]["name"]
+        args = [a for c in containers(w) for a in c.get("args") or []]
+        if "--namespaced" not in args:
+            errors.append(f"{name}: --namespaced 필요 (없으면 모든 네임스페이스를 다룸. singleNamespace)")
+        modes = [a for a in args if a.startswith("--auth-mode")]
+        if name.endswith("-server") and modes != ["--auth-mode=client"]:
+            errors.append(f"{name}: --auth-mode=client만 (지금 {modes}. server면 로그인 없이 쓸 수 있음)")
+    cm = next((d for d in docs if d.get("kind") == "ConfigMap"
+               and d["metadata"]["name"].endswith("workflow-controller-configmap")), {})
+    config = yaml.safe_load((cm.get("data") or {}).get("config") or "{}")
+    if (config.get("workflowRestrictions") or {}).get("templateReferencing") != "Strict":
+        errors.append("controller 설정: templateReferencing: Strict 필요 (없으면 화면에서 아무 이미지나 실행)")
+    if not config.get("parallelism"):
+        errors.append("controller 설정: parallelism 필요 (동시 실행 상한)")
+    if not (((config.get("executor") or {}).get("resources") or {}).get("limits") or {}).get("memory"):
+        errors.append("controller 설정: executor.resources.limits.memory 없음")
+    return errors
+
+
+def unknown_keys(where, got, allowed):
+    return [f"{where}: 허용하지 않은 설정 {k}" for k in sorted(set(got) - allowed)]
+
+
+def check_workflow_template(doc):
+    spec, name = doc["spec"], f"WorkflowTemplate/{doc['metadata']['name']}"
+    errors = unknown_keys(name, spec, TEMPLATE_SPEC_KEYS)
+    if not (spec.get("synchronization") or {}).get("mutexes"):
+        errors.append(f"{name}: synchronization.mutexes 필요 (Forbid는 예약 실행끼리만 막아 직접 실행과 겹침. mutex)")
+    if spec.get("serviceAccountName") != "workflow-runner":
+        errors.append(f"{name}: serviceAccountName은 workflow-runner")
+    for t in spec.get("templates") or []:
+        where = f"{name}/{t['name']}"
+        errors += unknown_keys(where, t, TEMPLATE_KEYS)
+        for step in (s for group in t.get("steps") or [] for s in group):
+            errors += unknown_keys(f"{where}/{step.get('name')}", step, STEP_KEYS)
+        if "container" not in t:
+            continue
+        c = t["container"]
+        sec = (spec.get("securityContext") or {}) | (c.get("securityContext") or {})  # 컨테이너 설정이 우선
+        errors += unknown_keys(where, c, STEP_CONTAINER_KEYS)
+        if not t.get("activeDeadlineSeconds"):
+            errors.append(f"{where}: activeDeadlineSeconds 필요 (멈춘 작업이 잠금을 계속 잡음)")
+        for key in ("limits", "requests"):
+            if not ((c.get("resources") or {}).get(key) or {}).get("memory"):
+                errors.append(f"{where}: {key}.memory 없음")
+        if sec.get("runAsNonRoot") is not True:
+            errors.append(f"{where}: runAsNonRoot: true 필요")
+        if not sec.get("readOnlyRootFilesystem"):
+            errors.append(f"{where}: readOnlyRootFilesystem: true 필요")
+        if sec.get("privileged") or (sec.get("capabilities") or {}).get("add"):
+            errors.append(f"{where}: privileged·capabilities.add 금지")
+        if not (VERSION_DIGEST.search(c.get("image", "")) or SHA_TAG.search(c.get("image", ""))):
+            errors.append(f"{where}: 이미지는 버전(또는 커밋 SHA) 태그 + sha256 digest ({c.get('image')})")
+    return errors
+
+
+def check_cron_workflow(doc, templates):
+    spec, name = doc["spec"], f"CronWorkflow/{doc['metadata']['name']}"
+    workflow = spec.get("workflowSpec") or {}
+    ref = workflow.get("workflowTemplateRef") or {}
+    errors = []
+    if spec.get("concurrencyPolicy") != "Forbid":
+        errors.append(f"{name}: concurrencyPolicy: Forbid 필요")
+    if not spec.get("timezone"):
+        errors.append(f"{name}: timezone 필요 (없으면 UTC)")
+    if set(workflow) != {"workflowTemplateRef"} or set(ref) != {"name"}:
+        errors.append(f"{name}: workflowSpec에는 workflowTemplateRef.name만")
+    elif ref["name"] not in templates:
+        errors.append(f"{name}: 템플릿 {ref['name']}이 이 폴더에 없음")
+    return errors
+
+
+def check_argo_rbac(docs):
+    errors = []
+    for d in docs:
+        name = (d.get("metadata") or {}).get("name")
+        if d.get("kind") == "Role":
+            got = {}
+            for r in d.get("rules") or []:
+                extra = set(r) - {"apiGroups", "resources", "verbs"}
+                for key in ((g, res) for g in r.get("apiGroups") or [] for res in r.get("resources") or []):
+                    got.setdefault(key, set()).update(r.get("verbs") or [], extra)
+            if got != ARGO_ROLES.get(name):
+                errors.append(f"Role/{name}: 권한이 정해진 것(ARGO_ROLES)과 다름")
+        elif d.get("kind") == "RoleBinding":
+            ref = d.get("roleRef") or {}
+            if (name not in ARGO_ROLES or (ref.get("kind"), ref.get("name")) != ("Role", name)
+                    or d.get("subjects") != [{"kind": "ServiceAccount", "name": name, "namespace": ARGO_NAMESPACE}]):
+                errors.append(f"RoleBinding/{name}: 같은 이름의 Role과 {ARGO_NAMESPACE}의 같은 이름 계정만 이을 수 있음")
+    return errors
+
+
+def check_argo_network(docs):
+    """작업 파드는 DNS와 쿠버네티스 API로만 나가고, 들어오는 것은 controller 지표뿐"""
+    errors = check_policy_rules(docs, "Argo Workflows", ARGO_RULES)
+    policies = [d for d in docs if d.get("kind") == "NetworkPolicy"]
+    if not any(p["spec"].get("podSelector") == {} and set(p["spec"].get("policyTypes") or []) == {"Ingress", "Egress"}
+               for p in policies):
+        errors.append("NetworkPolicy: 네임스페이스의 모든 파드에 Ingress·Egress를 둘 다 제한하는 정책이 없음")
+    errors += [f"NetworkPolicy/{p['metadata']['name']}: 들어오는 규칙은 controller 파드에만" for p in policies
+               if p["spec"].get("ingress") and not picks_exactly(p["spec"].get("podSelector"), ARGO_CONTROLLER)]
+    return errors
+
+
+def check_argo_workflows_extras(docs):
+    """argo-workflows 앱의 Kustomize 소스(차트 밖): 네임스페이스·계정·네트워크·작업 정의"""
+    errors = check_kinds(docs, ARGO_EXTRA_KINDS) + check_namespace(docs) + check_argo_rbac(docs) + check_argo_network(docs)
+    for d in (d for d in docs if d.get("kind") == "Namespace"):
+        if d["metadata"]["name"] != ARGO_NAMESPACE:
+            errors.append(f"Namespace/{d['metadata']['name']}: 이름은 {ARGO_NAMESPACE}")
+        if (d["metadata"].get("labels") or {}).get("pod-security.kubernetes.io/enforce") not in ("baseline", "restricted"):
+            errors.append(f"Namespace/{d['metadata']['name']}: pod-security.kubernetes.io/enforce: baseline 필요")
+    templates = {d["metadata"]["name"] for d in docs if d.get("kind") == "WorkflowTemplate"}
+    for d in docs:
+        if d.get("kind") == "WorkflowTemplate":
+            errors += check_workflow_template(d)
+        elif d.get("kind") == "CronWorkflow":
+            errors += check_cron_workflow(d, templates)
+    return errors
+
+
 CHECKS = {
     "argocd": check_argocd,
+    "argo-workflows": check_argo_workflows,
+    "argo-workflows-extras": check_argo_workflows_extras,
     "cloudflared": check_cloudflared,
     "monitoring": check_monitoring,
     "monitoring-extras": check_monitoring_extras,

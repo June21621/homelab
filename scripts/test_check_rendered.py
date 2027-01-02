@@ -674,3 +674,278 @@ def test_prod_chaos_from_reference_rejected():
 def test_monitoring_extras(kind, ok):
     """monitoring 앱의 Kustomize 소스(차트 밖)에는 수집 설정과 알림 규칙만"""
     assert (cr.CHECKS["monitoring-extras"]([{"kind": kind, "metadata": {"name": "x"}, "spec": {}}]) == []) is ok
+
+
+# --- 7.5 Argo Workflows (7.5단계 설계 §3) ---
+ARGO_CTRL = {"app.kubernetes.io/name": "argo-workflows-workflow-controller"}
+
+
+def argo_chart_docs():
+    """차트 렌더링 결과 중 검사에 필요한 부분. 각 테스트가 한 군데만 망가뜨린다"""
+    config = {"parallelism": 2, "executor": {"resources": RES}, "workflowRestrictions": {"templateReferencing": "Strict"}}
+
+    def deploy(name, args):
+        return {"kind": "Deployment", "metadata": {"name": name, "namespace": "data-workflows"}, "spec": {"template": {"spec": {
+            "containers": [{"name": name, "resources": RES, "args": args}]}}}}
+    return [
+        {"kind": "ConfigMap", "metadata": {"name": "argo-workflows-workflow-controller-configmap", "namespace": "data-workflows"},
+         "data": {"config": yaml.safe_dump(config)}},
+        {"kind": "CustomResourceDefinition", "metadata": {"name": "workflows.argoproj.io"}},
+        {"kind": "Role", "metadata": {"name": "argo-workflows-server", "namespace": "data-workflows"}, "rules": []},
+        {"kind": "Service", "metadata": {"name": "argo-workflows-server", "namespace": "data-workflows"}, "spec": {"type": "ClusterIP"}},
+        deploy("argo-workflows-workflow-controller", ["--loglevel", "info", "--namespaced"]),
+        deploy("argo-workflows-server", ["server", "--auth-mode=client", "--secure=false", "--namespaced"]),
+    ]
+
+
+def named(docs, kind, name):
+    return next(d for d in docs if d["kind"] == kind and d["metadata"]["name"] == name)
+
+
+def _argo_args(docs, name):
+    return named(docs, "Deployment", name)["spec"]["template"]["spec"]["containers"][0]["args"]
+
+
+def _argo_config(change):
+    def apply(docs):
+        data = by_kind(docs, "ConfigMap")["data"]
+        config = yaml.safe_load(data["config"])
+        change(config)
+        data["config"] = yaml.safe_dump(config)
+    return apply
+
+
+ARGO_CHART_BREAKS = {
+    "클러스터 전체 권한": (lambda d: d.append({"kind": "ClusterRole", "metadata": {"name": "x"}}), "ClusterRole"),
+    "클러스터 전체 권한 연결": (lambda d: d.append({"kind": "ClusterRoleBinding", "metadata": {"name": "x"}}), "ClusterRoleBinding"),
+    "화면 공개": (lambda d: d.append(public_doc("Ingress")), "공개 리소스"),
+    "노드 포트": (lambda d: by_kind(d, "Service")["spec"].update(type="NodePort"), "공개 리소스"),
+    "다른 네임스페이스": (lambda d: by_kind(d, "Role")["metadata"].update(namespace="argocd"), "argocd"),
+    "controller가 전체를 봄": (lambda d: _argo_args(d, "argo-workflows-workflow-controller").remove("--namespaced"), "--namespaced"),
+    "server가 전체를 봄": (lambda d: _argo_args(d, "argo-workflows-server").remove("--namespaced"), "--namespaced"),
+    "토큰 없이 로그인": (lambda d: _argo_args(d, "argo-workflows-server").append("--auth-mode=server"), "auth-mode"),
+    "로그인 방식 없음": (lambda d: _argo_args(d, "argo-workflows-server").remove("--auth-mode=client"), "auth-mode"),
+    "아무 작업이나 실행": (_argo_config(lambda c: c.pop("workflowRestrictions")), "templateReferencing"),
+    "동시 실행 제한 없음": (_argo_config(lambda c: c.pop("parallelism")), "parallelism"),
+    "executor 제한 없음": (_argo_config(lambda c: c.pop("executor")), "executor"),
+    "설정 없음": (lambda d: d.remove(by_kind(d, "ConfigMap")), "templateReferencing"),
+    "메모리 상한 없음": (lambda d: _container(d).pop("resources"), "limits.memory"),
+    "노드 네트워크": (lambda d: _pod(d).update(hostNetwork=True), "hostNetwork"),
+}
+
+
+def test_argo_chart_good_passes():
+    assert cr.CHECKS["argo-workflows"](argo_chart_docs()) == []
+
+
+@pytest.mark.parametrize("name", ARGO_CHART_BREAKS)
+def test_argo_chart_breaks(name):
+    breaker, expected = ARGO_CHART_BREAKS[name]
+    docs = argo_chart_docs()
+    breaker(docs)
+    errors = cr.CHECKS["argo-workflows"](docs)
+    assert any(expected in e for e in errors), errors
+
+
+def smoke_template():
+    return {"kind": "WorkflowTemplate", "metadata": {"name": "smoke"}, "spec": {
+        "entrypoint": "main", "serviceAccountName": "workflow-runner",
+        "synchronization": {"mutexes": [{"name": "smoke"}]},
+        "securityContext": {"runAsNonRoot": True, "runAsUser": 65534},
+        "templates": [
+            {"name": "main", "steps": [[{"name": "run", "template": "run"}], [{"name": "approve", "template": "approve"}]]},
+            {"name": "approve", "suspend": {}},
+            {"name": "run", "activeDeadlineSeconds": 600, "container": {
+                "image": "docker.io/library/busybox:1.37.0@sha256:" + "a" * 64, "command": ["sh", "-c"], "args": ["true"],
+                "resources": RES, "securityContext": {"readOnlyRootFilesystem": True}}},
+        ]}}
+
+
+def smoke_cron():
+    return {"kind": "CronWorkflow", "metadata": {"name": "smoke"}, "spec": {
+        "schedules": ["0 9 * * *"], "timezone": "Asia/Seoul", "concurrencyPolicy": "Forbid",
+        "workflowSpec": {"workflowTemplateRef": {"name": "smoke"}}}}
+
+
+def argo_extras_docs():
+    def rules(name):
+        return [{"apiGroups": [g], "resources": [r], "verbs": sorted(v)} for (g, r), v in cr.ARGO_ROLES[name].items()]
+    docs = [{"kind": "Namespace", "metadata": {"name": "data-workflows", "labels": {"pod-security.kubernetes.io/enforce": "baseline"}}}]
+    for name in ("workflow-runner", "workflow-operator"):
+        docs += [
+            {"kind": "ServiceAccount", "metadata": {"name": name, "namespace": "data-workflows"}},
+            {"kind": "Role", "metadata": {"name": name}, "rules": rules(name)},
+            {"kind": "RoleBinding", "metadata": {"name": name}, "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": name},
+             "subjects": [{"kind": "ServiceAccount", "name": name, "namespace": "data-workflows"}]},
+        ]
+    return docs + [
+        {"kind": "NetworkPolicy", "metadata": {"name": "default"}, "spec": {
+            "podSelector": {}, "policyTypes": ["Ingress", "Egress"],
+            "egress": [
+                {"to": [ns_peer("kube-system", {"k8s-app": "kube-dns"})],
+                 "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]},
+                {"to": [{"ipBlock": {"cidr": "192.168.35.235/32"}}], "ports": [{"protocol": "TCP", "port": 6443}]},
+            ]}},
+        {"kind": "NetworkPolicy", "metadata": {"name": "controller-metrics"}, "spec": {
+            "podSelector": {"matchLabels": dict(ARGO_CTRL)}, "policyTypes": ["Ingress"],
+            "ingress": [{"from": [ns_peer("monitoring")], "ports": [{"protocol": "TCP", "port": 9090}]}]}},
+        smoke_template(),
+        smoke_cron(),
+    ]
+
+
+def _policy(docs, name):
+    return named(docs, "NetworkPolicy", name)["spec"]
+
+
+def _binding(docs):
+    return named(docs, "RoleBinding", "workflow-operator")
+
+
+def _operator_can_edit_templates(docs):
+    for r in named(docs, "Role", "workflow-operator")["rules"]:
+        if r["resources"] == ["workflowtemplates"]:
+            r["verbs"].append("update")
+
+
+INTERNET = {"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": PRIVATE_RANGES}}], "ports": [{"protocol": "TCP", "port": 443}]}
+ARGO_EXTRAS_BREAKS = {
+    "다른 네임스페이스 이름": (lambda d: by_kind(d, "Namespace")["metadata"].update(name="other"), "data-workflows"),
+    "Pod Security 없음": (lambda d: by_kind(d, "Namespace")["metadata"].pop("labels"), "pod-security"),
+    "기본 차단 없음": (lambda d: d.remove(named(d, "NetworkPolicy", "default")), "NetworkPolicy"),
+    "나가는 제한 없음": (lambda d: _policy(d, "default").update(policyTypes=["Ingress"]), "NetworkPolicy"),
+    "인터넷으로 나감": (lambda d: _policy(d, "default")["egress"].append(INTERNET), "NetworkPolicy"),
+    "어디로든 나감": (lambda d: _policy(d, "default")["egress"].append({}), "NetworkPolicy"),
+    "노드의 다른 포트": (lambda d: _policy(d, "default")["egress"][1]["ports"][0].update(port=10250), "NetworkPolicy"),
+    "노드 주소 대역": (lambda d: _policy(d, "default")["egress"][1]["to"][0]["ipBlock"].update(cidr="192.168.35.0/24"), "NetworkPolicy"),
+    "모든 파드에 들어옴": (lambda d: _policy(d, "controller-metrics").update(podSelector={}), "controller"),
+    "아무나 들어옴": (lambda d: _policy(d, "controller-metrics")["ingress"][0].pop("from"), "NetworkPolicy"),
+    "비밀값 읽기": (lambda d: named(d, "Role", "workflow-runner")["rules"].append(
+        {"apiGroups": [""], "resources": ["secrets"], "verbs": ["get"]}), "Role/workflow-runner"),
+    "화면에서 작업 정의 변경": (_operator_can_edit_templates, "Role/workflow-operator"),
+    "모르는 Role": (lambda d: d.append({"kind": "Role", "metadata": {"name": "x"}, "rules": []}), "Role/x"),
+    "특정 이름만 적은 규칙": (lambda d: named(d, "Role", "workflow-runner")["rules"][0].update(resourceNames=["x"]), "Role/workflow-runner"),
+    "관리자 권한 연결": (lambda d: _binding(d)["roleRef"].update(kind="ClusterRole", name="cluster-admin"), "RoleBinding/workflow-operator"),
+    "차트 Role 연결": (lambda d: _binding(d)["roleRef"].update(name="argo-workflows-server"), "RoleBinding/workflow-operator"),
+    "다른 네임스페이스 계정": (lambda d: _binding(d)["subjects"][0].update(namespace="argocd"), "RoleBinding/workflow-operator"),
+    "그룹 전체에 연결": (lambda d: _binding(d)["subjects"].append({"kind": "Group", "name": "system:authenticated"}), "RoleBinding/workflow-operator"),
+    "Secret": (lambda d: d.append({"kind": "Secret", "metadata": {"name": "x"}}), "Secret"),
+    "직접 만든 파드": (lambda d: d.append({"kind": "Pod", "metadata": {"name": "x"}}), "Pod"),
+}
+
+
+def test_argo_extras_good_passes():
+    assert cr.CHECKS["argo-workflows-extras"](argo_extras_docs()) == []
+
+
+def test_argo_extras_without_workflows_passes():
+    """설치 PR에는 작업이 아직 없다"""
+    docs = [d for d in argo_extras_docs() if d["kind"] not in ("WorkflowTemplate", "CronWorkflow")]
+    assert cr.CHECKS["argo-workflows-extras"](docs) == []
+
+
+@pytest.mark.parametrize("name", ARGO_EXTRAS_BREAKS)
+def test_argo_extras_breaks(name):
+    breaker, expected = ARGO_EXTRAS_BREAKS[name]
+    docs = argo_extras_docs()
+    breaker(docs)
+    errors = cr.CHECKS["argo-workflows-extras"](docs)
+    assert any(expected in e for e in errors), errors
+
+
+def _run(spec):
+    return next(t for t in spec["templates"] if t["name"] == "run")
+
+
+WORKFLOW_BREAKS = {
+    "script 템플릿": (lambda s: s["templates"].append({"name": "x", "script": {"image": "x", "source": "x"}}), "script"),
+    "리소스를 만드는 템플릿": (lambda s: s["templates"].append({"name": "x", "resource": {"action": "create"}}), "resource"),
+    "podSpecPatch": (lambda s: s.update(podSpecPatch="{}"), "podSpecPatch"),
+    "템플릿의 podSpecPatch": (lambda s: _run(s).update(podSpecPatch="{}"), "podSpecPatch"),
+    "initContainers": (lambda s: _run(s).update(initContainers=[{"name": "x"}]), "initContainers"),
+    "sidecars": (lambda s: _run(s).update(sidecars=[{"name": "x"}]), "sidecars"),
+    "노드 폴더": (lambda s: s.update(volumes=[{"name": "h", "hostPath": {"path": "/"}}]), "volumes"),
+    "노드 네트워크": (lambda s: s.update(hostNetwork=True), "hostNetwork"),
+    "전체 재시도": (lambda s: s.update(retryStrategy={"limit": 3}), "retryStrategy"),
+    "단계 재시도": (lambda s: _run(s).update(retryStrategy={"limit": 3}), "retryStrategy"),
+    "다른 템플릿에 숨긴 단계": (lambda s: s["templates"][0]["steps"][0][0].update(templateRef={"name": "x", "template": "y"}), "templateRef"),
+    "단계 안에 직접 쓴 템플릿": (lambda s: s["templates"][0]["steps"][0][0].update(inline={"script": {}}), "inline"),
+    "잠금 없음": (lambda s: s.pop("synchronization"), "mutex"),
+    "계정 없음": (lambda s: s.pop("serviceAccountName"), "workflow-runner"),
+    "다른 계정": (lambda s: s.update(serviceAccountName="argo-workflows-server"), "workflow-runner"),
+    "메모리 상한 없음": (lambda s: _run(s)["container"].pop("resources"), "limits.memory"),
+    "root 실행": (lambda s: s.pop("securityContext"), "runAsNonRoot"),
+    "컨테이너가 root로 덮어씀": (lambda s: _run(s)["container"]["securityContext"].update(runAsNonRoot=False), "runAsNonRoot"),
+    "특권 컨테이너": (lambda s: _run(s)["container"]["securityContext"].update(privileged=True), "privileged"),
+    "쓰기 가능한 루트": (lambda s: _run(s)["container"].pop("securityContext"), "readOnlyRootFilesystem"),
+    "다이제스트 없음": (lambda s: _run(s)["container"].update(image="busybox:1.37.0"), "digest"),
+    "시간 제한 없음": (lambda s: _run(s).pop("activeDeadlineSeconds"), "activeDeadlineSeconds"),
+}
+
+
+@pytest.mark.parametrize("name", WORKFLOW_BREAKS)
+def test_workflow_template_breaks(name):
+    """WorkflowTemplate은 파드를 만들지만 Deployment가 아니라서 기존 검사에 안 보인다"""
+    breaker, expected = WORKFLOW_BREAKS[name]
+    docs = argo_extras_docs()
+    breaker(by_kind(docs, "WorkflowTemplate")["spec"])
+    errors = cr.CHECKS["argo-workflows-extras"](docs)
+    assert any(expected in e for e in errors), errors
+
+
+CRON_BREAKS = {
+    "겹쳐 실행": (lambda s: s.update(concurrencyPolicy="Allow"), "Forbid"),
+    "시간대 없음": (lambda s: s.pop("timezone"), "timezone"),
+    "작업을 직접 작성": (lambda s: s["workflowSpec"].update(templates=[]), "workflowTemplateRef"),
+    "클러스터 템플릿": (lambda s: s["workflowSpec"]["workflowTemplateRef"].update(clusterScope=True), "workflowTemplateRef"),
+    "없는 템플릿": (lambda s: s["workflowSpec"]["workflowTemplateRef"].update(name="nope"), "nope"),
+}
+
+
+@pytest.mark.parametrize("name", CRON_BREAKS)
+def test_cron_workflow_breaks(name):
+    breaker, expected = CRON_BREAKS[name]
+    docs = argo_extras_docs()
+    breaker(by_kind(docs, "CronWorkflow")["spec"])
+    errors = cr.CHECKS["argo-workflows-extras"](docs)
+    assert any(expected in e for e in errors), errors
+
+
+def argo_app():
+    git = {"repoURL": cr.HOMELAB_REPO, "targetRevision": "main"}
+    return {"kind": "Application", "metadata": {"name": "argo-workflows", "namespace": "argocd"}, "spec": {
+        "sources": [
+            {"repoURL": "https://argoproj.github.io/argo-helm", "chart": "argo-workflows", "targetRevision": "2.0.22",
+             "helm": {"releaseName": "argo-workflows", "valueFiles": ["$values/gitops/platform/argo-workflows/values.yaml"]}},
+            git | {"ref": "values"},
+            git | {"path": "gitops/platform/argo-workflows"},
+        ],
+        "destination": {"server": cr.CLUSTER, "namespace": "data-workflows"}}}
+
+
+def test_argo_app_good_passes():
+    assert cr.check_apps([argo_app()]) == []
+
+
+@pytest.mark.parametrize("breaker", [
+    lambda a: a["metadata"].update(finalizers=[cr.FINALIZER]),
+    lambda a: a["spec"]["destination"].update(namespace="argocd"),
+    lambda a: a["spec"]["sources"][0].update(chart="argo-cd"),
+    lambda a: a["spec"]["sources"][2].update(path="gitops/platform/monitoring"),
+], ids=["finalizer", "다른 네임스페이스", "다른 차트", "다른 폴더"])
+def test_argo_app_rules(breaker):
+    app = argo_app()
+    breaker(app)
+    assert cr.check_apps([app])
+
+
+def test_service_app_cannot_use_data_workflows():
+    apps = root_apps()
+    apps["portfolio-lab"]["spec"]["destination"]["namespace"] = "data-workflows"
+    assert any("플랫폼 네임스페이스" in e for e in cr.check_apps(list(apps.values())))
+
+
+def test_node_api_address_matches_verify_k3s():
+    """NetworkPolicy의 API 주소가 노드 주소와 어긋나면 Argo가 통째로 멈춘다"""
+    text = (Path(__file__).parent / "verify-k3s.sh").read_text(encoding="utf-8")
+    assert f"LAN_IP:-{cr.NODE_API.removesuffix('/32')}}}" in text
