@@ -6,3 +6,4 @@ resources:
   - ./namespace.yaml
   - ./rbac.yaml
   - ./networkpolicy.yaml
+  - ./smoke.yaml
