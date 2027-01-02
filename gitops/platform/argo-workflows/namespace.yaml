@@ -1,0 +1,8 @@
+# 데이터 작업 전용. Argo Workflows 자신과 작업 파드가 함께 들어간다
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: data-workflows
+  labels:
+    # 특권 컨테이너, 노드 네트워크·폴더 사용을 쿠버네티스가 거부한다
+    pod-security.kubernetes.io/enforce: baseline

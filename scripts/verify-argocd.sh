@@ -204,6 +204,7 @@ static_checks() {
   workflows_checks
   check "cloudflared 토큰 파일: 있음·암호화됨·이름이 맞음" cloudflared_secret_ok
   check "cloudflared-secret.sh: 토큰을 화면에 안 찍고, 같으면 그대로, 못 읽으면 기존 유지" bash scripts/test-cloudflared-secret.sh
+  check "workflows-ui.sh: 토큰을 화면에 안 찍고 1시간만, 발급 실패면 멈춤" bash scripts/test-workflows-ui.sh
   check "bump-tag.sh: newTag·digest 두 줄만 바꾸고 잘못된 입력은 거부" bash scripts/test-bump-tag.sh
   check "tf-run.sh: 모듈 폴더에서 실행, 추가 인자 전달, 잘못된 입력은 거부" bash scripts/test-tf-run.sh
   check "AWS 권한 세트·경계: 명령 통로 없음, 역할은 경계 필수, PassRole은 SSM만" uv run --quiet --script scripts/test_aws_policy.py

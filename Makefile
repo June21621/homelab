@@ -6,7 +6,7 @@ SHELL := /usr/bin/env bash
 export ANSIBLE_CONFIG := $(CURDIR)/ansible/ansible.cfg
 
 .PHONY: help workstation hooks lint deps agent host host-check kubeconfig verify-k3s etcd-restore \
-	argocd-bootstrap verify-argocd argocd-ui github-plan github-apply tailscale-plan tailscale-apply aws-plan aws-apply aws-register cloudflare-plan cloudflare-apply cloudflared-secret verify-isolation grafana-ui prometheus-ui alertmanager-ui alert-test
+	argocd-bootstrap verify-argocd argocd-ui github-plan github-apply tailscale-plan tailscale-apply aws-plan aws-apply aws-register cloudflare-plan cloudflare-apply cloudflared-secret verify-isolation grafana-ui prometheus-ui alertmanager-ui workflows-ui alert-test
 
 # ADDR=<LAN IP>를 주면 Tailscale 대신 그 주소로 접속한다 (재구축 첫 실행, Tailscale 버전 올리기)
 ANSIBLE := cd ansible && ansible-playbook $(if $(ADDR),-e ansible_host=$(ADDR))
@@ -83,7 +83,7 @@ cloudflare-apply: ## Cloudflare 적용 (cloudflared가 연결되기 전까지 �
 cloudflared-secret: ## Tunnel 토큰을 Terraform 출력에서 SOPS 파일로 (화면에 찍지 않음, 같으면 그대로)
 	bash scripts/cloudflared-secret.sh
 
-verify-isolation: ## 공개된 파드에서 관리 주소·집 안 기기로 못 가는지 확인 (sudo 비밀번호 입력, 아무것도 바꾸지 않음)
+verify-isolation: ## 공개된 파드·배치 작업 파드에서 관리 주소·집 안 기기로 못 가는지 확인 (sudo 비밀번호 입력, 아무것도 바꾸지 않음)
 	bash scripts/verify-isolation.sh
 
 verify-argocd: ## ArgoCD 확인: 모든 Application이 Synced·Healthy (STATIC=1이면 repo 파일만 검사)
@@ -110,6 +110,9 @@ alertmanager-ui: ## Alertmanager 웹 UI 터널 (묶인 알림·silence 확인, C
 	@ip="$$(hostname -I | awk '{print $$1}')"; \
 	echo "Windows 브라우저: http://$${ip}:9093   (WSL 안: http://localhost:9093)"; \
 	KUBECONFIG=$(HOME)/.kube/homelab.yaml kubectl -n monitoring port-forward --address "127.0.0.1,$${ip}" svc/monitoring-kube-prometheus-alertmanager 9093:9093
+
+workflows-ui: ## Argo Workflows 관리 화면 터널 (1시간 토큰을 클립보드에 넣음, 작업 실행·승인, Ctrl+C로 종료)
+	@bash scripts/workflows-ui.sh
 
 alert-test: ## Alertmanager 테스트 (CMD=fire: 가짜 알림 → Discord / CMD=silence-watchdog: 감시자 감시 확인)
 	@test -n "$(CMD)" || { echo "CMD=fire 또는 CMD=silence-watchdog" >&2; exit 1; }

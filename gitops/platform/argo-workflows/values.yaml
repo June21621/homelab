@@ -1,0 +1,45 @@
+# Argo Workflows 차트 값. 규칙은 scripts/check_rendered.py의 check_argo_workflows가 PR에서 검사한다
+# 이 네임스페이스(data-workflows)만 다룬다. 끄면 controller가 모든 네임스페이스에 파드를 만들고 server가 모든 Secret을 읽는다
+singleNamespace: true
+
+crds:
+  install: true
+  keep: true   # 차트가 바뀌어도 CRD(와 작업 기록)를 지우지 않음
+  full: false  # 작은 판. 큰 판은 별도 설치 작업과 추가 권한이 필요하다
+
+# 필요한 권한은 rbac.yaml에 직접 적는다
+createAggregateRoles: false
+workflow:
+  serviceAccount: {create: false}
+  rbac: {create: false}
+
+# 작업을 실행하고 기록하는 관리자
+controller:
+  workflowRestrictions:
+    templateReferencing: Strict  # Git에 있는 WorkflowTemplate만 실행. 화면에서 임의의 이미지를 못 돌린다
+  parallelism: 2                 # 동시에 도는 작업 수 상한(메모리 보호)
+  clusterWorkflowTemplates: {enabled: false}
+  metricsConfig: {enabled: true}
+  serviceMonitor: {enabled: false}  # 수집 설정은 monitoring 앱에 모은다(ADR 0010)
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+# 관리 화면. 공개하지 않고 make workflows-ui로만 연다
+server:
+  authModes: [client]  # 쿠버네티스 토큰으로 로그인. 화면에서 할 수 있는 일 = 그 토큰의 권한
+  clusterWorkflowTemplates: {enabled: false}
+  securityContext:
+    runAsNonRoot: true
+    readOnlyRootFilesystem: true
+    allowPrivilegeEscalation: false
+    capabilities: {drop: [ALL]}
+  resources:
+    requests: {cpu: 10m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+# 작업 파드마다 붙는 보조 컨테이너(결과 보고)
+executor:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}

@@ -33,11 +33,26 @@ allowed() {
   if from_pod "$2" "$3"; then result PASS "$1 허용"; else result FAIL "$1 — 막힘 ($2:$3)"; fi
 }
 
-for app in cloudflared portfolio; do
-  id="$(k3s crictl ps -q --state Running --name "^${app}\$" --label "io.kubernetes.pod.namespace=${app}" | head -1)"
+# 컨테이너 이름:네임스페이스. main은 Argo Workflows 작업 파드라 도는 작업이 있을 때만 있다
+for target in cloudflared:cloudflared portfolio:portfolio argo-server:data-workflows main:data-workflows; do
+  app="${target%%:*}" ns="${target##*:}"
+  id="$(k3s crictl ps -q --state Running --name "^${app}\$" --label "io.kubernetes.pod.namespace=${ns}" | head -1)"
+  if [[ -z "${id}" && "${app}" == main ]]; then
+    echo "SKIP  작업 파드: 지금 도는 작업이 없음"
+    continue
+  elif [[ -z "${id}" ]]; then
+    result FAIL "실행 중인 컨테이너가 없음"
+    continue
+  fi
   pid="$(k3s crictl inspect --output go-template --template '{{.info.pid}}' "${id}")"
-  blocked "k3s API(서비스 주소)" "$(svc default kubernetes)" 443
-  blocked "k3s API(노드 주소)" "${node}" 6443
+  if [[ "${ns}" == data-workflows ]]; then
+    # 작업 상태를 읽고 쓰려면 필요하다. 할 수 있는 일은 계정 권한(Role)이 막는다
+    allowed "k3s API(서비스 주소)" "$(svc default kubernetes)" 443
+  else
+    blocked "k3s API(서비스 주소)" "$(svc default kubernetes)" 443
+    blocked "k3s API(노드 주소)" "${node}" 6443
+    blocked "Argo Workflows 화면" "$(svc data-workflows argo-workflows-server)" 2746
+  fi
   blocked "kubelet" "${node}" 10250
   blocked "미니 PC SSH(LAN)" "${node}" 22
   blocked "미니 PC SSH(Tailscale)" "${tailscale}" 22
@@ -49,6 +64,11 @@ for app in cloudflared portfolio; do
     allowed "클러스터 DNS" "$(svc kube-system kube-dns)" 53
     allowed "Cloudflare(443)" 1.1.1.1 443
     blocked "portfolio lab 직접 접속" "$(svc portfolio-lab portfolio)" 80
+  elif [[ "${ns}" == data-workflows ]]; then
+    allowed "클러스터 DNS" "$(svc kube-system kube-dns)" 53
+    blocked "Traefik" "${traefik}" 80
+    blocked "portfolio 직접 접속" "$(svc portfolio portfolio)" 80
+    blocked "인터넷" 1.1.1.1 443
   else
     blocked "Traefik" "${traefik}" 80
     blocked "클러스터 DNS" "$(svc kube-system kube-dns)" 53

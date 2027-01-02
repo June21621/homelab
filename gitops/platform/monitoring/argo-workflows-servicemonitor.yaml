@@ -1,0 +1,14 @@
+# Argo Workflows controller 지표 수집(작업 상태별 개수 등). 수집 설정은 monitoring 앱에 모은다 (ADR 0010)
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: argo-workflows
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames: [data-workflows]
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: argo-workflows-workflow-controller
+  endpoints:
+    - port: metrics
