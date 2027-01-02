@@ -15,6 +15,8 @@ BOOTSTRAP_TF=terraform/argocd-bootstrap/main.tf
 MONITORING_APP=gitops/root/monitoring.yaml
 MONITORING_VALUES=gitops/platform/monitoring/values.yaml
 MONITORING_RULES=gitops/platform/monitoring/rules
+WORKFLOWS_APP=gitops/root/argo-workflows.yaml
+WORKFLOWS_VALUES=gitops/platform/argo-workflows/values.yaml
 
 fails=0
 check() {  # check <설명> <명령...>  통과하면 한 줄, 실패하면 명령 출력의 마지막 40줄을 들여 써서 보여 준다
@@ -158,6 +160,25 @@ monitoring_checks() {
   check "Discord 알림 문구: 실제 알림 5종의 제목·본문" monitoring_am_templates_ok
 }
 
+# argo-workflows Application의 Helm 소스를 그대로 렌더링해 검사
+workflows_render_ok() {
+  local version out
+  version="$(awk '/chart: argo-workflows/ { f = 1 } f && /targetRevision:/ { print $2; exit }' "${WORKFLOWS_APP}")"
+  [[ -n "${version}" ]] || return 1
+  out="$(helm template argo-workflows argo-workflows --repo https://argoproj.github.io/argo-helm \
+    --version "${version}" --namespace data-workflows --kube-version 1.36.5 -f "${WORKFLOWS_VALUES}")" || return 1
+  uv run --quiet --script scripts/check_rendered.py argo-workflows <<<"${out}"
+}
+
+workflows_checks() {
+  if [[ ! -f "${WORKFLOWS_APP}" ]]; then
+    echo "SKIP  Argo Workflows (${WORKFLOWS_APP} 없음)"
+    return
+  fi
+  check "Argo Workflows 차트: 권한은 네임스페이스 안, 비공개, 토큰 로그인, Git의 템플릿만 실행" workflows_render_ok
+  check "Argo Workflows 차트 밖: 계정 권한, 접속 제한, 작업 정의(재시도 금지·잠금·제한)" platform_dir_ok argo-workflows argo-workflows-extras
+}
+
 static_checks() {
   check "검사기 check_rendered.py 테스트" uv run --quiet --script scripts/test_check_rendered.py
   check "검사기 check-prom-rules.sh 테스트" bash scripts/test-check-prom-rules.sh
@@ -180,6 +201,7 @@ static_checks() {
   done
   check "monitoring 차트 밖 리소스: 수집 설정과 알림 규칙만" platform_dir_ok monitoring monitoring-extras
   check "cloudflared: 제한·보안 설정·버전+digest, 공개 리소스 없음, 정해진 네 길만 통신" platform_dir_ok cloudflared cloudflared
+  workflows_checks
   check "cloudflared 토큰 파일: 있음·암호화됨·이름이 맞음" cloudflared_secret_ok
   check "cloudflared-secret.sh: 토큰을 화면에 안 찍고, 같으면 그대로, 못 읽으면 기존 유지" bash scripts/test-cloudflared-secret.sh
   check "bump-tag.sh: newTag·digest 두 줄만 바꾸고 잘못된 입력은 거부" bash scripts/test-bump-tag.sh
